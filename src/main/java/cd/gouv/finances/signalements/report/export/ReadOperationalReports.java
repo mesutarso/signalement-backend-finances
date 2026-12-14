@@ -31,7 +31,7 @@ public class ReadOperationalReports {
             "validated", "Validé", "rejected", "Rejeté", "duplicate", "Doublon",
             "untreated", "Non traité", "doubt", "À vérifier");
     private static final String ORDER = " order by received_at desc, id";
-    private static final String DETAILS = ReadAdministrationReports.REPORTS_WITH_OUTCOME + """
+    static final String DETAILS = ReadAdministrationReports.REPORTS_WITH_OUTCOME + """
             , evidence as (
                 select r.id, r.reported_on, r.reported_at as received_at,
                     case when r.outcome <> 'pending' then r.outcome

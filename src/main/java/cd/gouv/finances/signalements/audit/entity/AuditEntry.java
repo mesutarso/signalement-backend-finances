@@ -28,6 +28,9 @@ public class AuditEntry {
     @Column(name = "object_id", length = 80)
     private String objectId;
 
+    @Column(length = 160)
+    private String details;
+
     @Column(nullable = false, length = 16)
     private String result;
 
@@ -45,6 +48,11 @@ public class AuditEntry {
             String objectId,
             String result,
             Instant recordedAt) {
+        this(id, actorId, action, objectType, objectId, result, recordedAt, null);
+    }
+
+    public AuditEntry(UUID id, UUID actorId, String action, String objectType, String objectId,
+                      String result, Instant recordedAt, String details) {
         this.id = id;
         this.actorId = actorId;
         this.action = action;
@@ -52,5 +60,6 @@ public class AuditEntry {
         this.objectId = objectId;
         this.result = result;
         this.recordedAt = recordedAt;
+        this.details = details;
     }
 }

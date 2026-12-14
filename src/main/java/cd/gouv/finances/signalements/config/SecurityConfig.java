@@ -109,6 +109,7 @@ public class SecurityConfig {
                             "/api/operational-reports/export").hasAuthority("report.export");
                     requests.requestMatchers(HttpMethod.POST, "/api/report-analysis/retry").hasRole("ADMINISTRATOR");
                     requests.requestMatchers(HttpMethod.GET, "/api/taxpayers").hasAuthority("taxpayer.read");
+                    requests.requestMatchers(HttpMethod.GET, "/api/taxpayers/report.pdf").hasAuthority("report.export");
                     requests.requestMatchers(HttpMethod.GET, "/api/seller-files", "/api/seller-files/companies",
                             "/api/seller-files/companies/details").hasAuthority("dossier.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/declarants").hasAuthority("declarant.read");

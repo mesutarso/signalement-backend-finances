@@ -1,16 +1,27 @@
 package cd.gouv.finances.signalements.report.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cd.gouv.finances.signalements.report.ReportReference;
+import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.declarant.ReadDeclarantSituationQuery;
 import cd.gouv.finances.signalements.report.export.ReadOperationalReports;
 import cd.gouv.finances.signalements.report.export.ReadOperationalReports.Filters;
+import cd.gouv.finances.signalements.report.export.TaxpayerReportPdf;
+import cd.gouv.finances.signalements.report.export.WriteTaxpayerReport;
 import cd.gouv.finances.signalements.report.rule.ActiveRule;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.UUID;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -57,6 +68,91 @@ class EstablishmentAndDeclarantQueryTest {
                 .contains("\"Société \"\"A\"\"; SARL\"", "\"'=facture-test\"", "TVA collectée sans facture normalisée")
                 .doesNotContain("PRIVE-", "prive-declarant", "Autre service", "Hors période", "Doublon");
         assertThat(csv.lines()).hasSize(22);
+    }
+
+    @Test
+    void taxpayerPdfIncludesAllCurrentValidationsForTheExactNifAndTheirEvidence() throws Exception {
+        var jdbc = database();
+        var date = LocalDate.of(2026, 11, 10);
+        UUID winner = report(jdbc, "PDF-00", "declaring-private-account", "validated");
+        operationalReport(jdbc, winner, " cd-01 ", "Société homonyme", date);
+        for (int index = 1; index <= 20; index++) {
+            operationalReport(jdbc, report(jdbc, "PDF-" + index, "declaring-private-account", "validated"),
+                    "CD-01", "Société homonyme", date);
+        }
+        operationalReport(jdbc, report(jdbc, "PDF-HOMONYME", "other", "validated"), "CD-010", "Société homonyme", date);
+        operationalReport(jdbc, report(jdbc, "PDF-NIF-ABSENT", "other", "validated"), null, "Société homonyme", date);
+        operationalReport(jdbc, report(jdbc, "PDF-RETIRE", "other", "rejected"), "CD-01", "Société homonyme", date);
+        var duplicate = report(jdbc, "PDF-DOUBLON", "other", "validated");
+        operationalReport(jdbc, duplicate, "CD-01", "Société homonyme", date);
+        jdbc.update("""
+                insert into app.duplicate_alert
+                    (id, report_id, other_report_id, criterion, explanation, strength, status, reason,
+                     actor_id, created_at, decided_at, priority_report_id)
+                values (?, ?, ?, 'photo', 'Même photo', 'likely', 'confirmed', 'Même facture', ?, now(), now(), ?)
+                """, UUID.randomUUID(), winner, duplicate, UUID.randomUUID(), winner);
+        var historical = report(jdbc, "PDF-HISTORIQUE", "other", "legacy");
+        jdbc.update("""
+                insert into app.qualification
+                    (id, report_id, decision, finding, proof, justification, seller_name, seller_tax_id, actor_id, recorded_at)
+                values (?, ?, 'confirm', 'non-normalized', 'photo', 'Constat historique', 'Société homonyme', 'CD-01', ?, now())
+                """, UUID.randomUUID(), historical, UUID.randomUUID());
+        jdbc.update("""
+                insert into app.taxpayer (id, tax_id, name, verified, recorded_at)
+                values (?, 'cd-01', 'Société du registre', false, now())
+                """, UUID.randomUUID());
+        jdbc.update("""
+                insert into app.letter_route (tax_id, service_name, actor_id, recorded_at)
+                values ('CD-01', 'Service fiscal A', ?, now())
+                """, UUID.randomUUID());
+
+        var webp = Base64.getDecoder().decode("UklGRi4AAABXRUJQVlA4ICIAAACwAgCdASoYABAAPm0sk0WkIqGYBABABsS0gABKxAAA5EAA");
+        var selectedPhoto = UUID.randomUUID();
+        jdbc.update("""
+                insert into app.report_photo (id, report_id, external_id, content_type, content)
+                values (?, ?, '1', 'image/webp', ?), (?, ?, '2', 'image/webp', ?),
+                       (?, ?, '1', 'image/webp', ?), (?, ?, '2', 'image/webp', ?),
+                       (?, ?, '1', 'image/webp', ?)
+                """, selectedPhoto, winner, webp, UUID.randomUUID(), winner, webp,
+                UUID.randomUUID(), historical, webp, UUID.randomUUID(), historical, webp,
+                UUID.randomUUID(), duplicate, new byte[] {1, 2, 3});
+        jdbc.update("update app.report_assessment set photo_id = ? where report_id = ?", selectedPhoto, winner);
+        jdbc.update("update app.report set source_photos_complete = false where id = ?", winner);
+
+        var output = new ByteArrayOutputStream();
+        var clock = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
+        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf());
+        var download = writer.write(" cd-01 ", output);
+        assertThat(download.filename()).isEqualTo("dossier-contribuable-CD-01-2026-11-10.pdf");
+        assertThat(download.recipient()).isEqualTo("Service fiscal A");
+        try (var pdf = Loader.loadPDF(output.toByteArray())) {
+            assertThat(pdf.getNumberOfPages()).isEqualTo(5);
+            var contents = new PDFTextStripper().getText(pdf).replaceAll("\\s+", " ");
+            assertThat(contents).contains("Société du registre", "Service fiscal A", "10 novembre 2026",
+                            "Factures signalées", "22 signalements validés", "PDF-20", "PDF-HISTORIQUE", "15 000 CDF",
+                            "TVA collectée sans facture normalisée", "Constat synthétique", "Constat historique",
+                            "Photo absente", "Pièces incomplètes", "Photo 2 sur 2")
+                    .doesNotContain("PDF-HOMONYME", "PDF-NIF-ABSENT", "PDF-RETIRE", "PDF-DOUBLON", "declaring-private-account",
+                            download.reference().toString());
+            assertThat(pdf.getDocumentInformation().getCustomMetadataValue("ReportReference"))
+                    .isEqualTo(download.reference().toString());
+            var text = new PDFTextStripper();
+            for (var pageNumber = 1; pageNumber <= 2; pageNumber++) {
+                text.setStartPage(pageNumber);
+                text.setEndPage(pageNumber);
+                assertThat(text.getText(pdf)).contains("Facture", "Montant TTC", "Constat", "Pièces");
+            }
+            assertThat(pdf.getPage(0).getAnnotations().size() + pdf.getPage(1).getAnnotations().size()).isEqualTo(2);
+            var pagesWithImages = 0;
+            for (var page : pdf.getPages()) {
+                if (page.getResources().getXObjectNames().iterator().hasNext()) pagesWithImages++;
+            }
+            assertThat(pagesWithImages).isEqualTo(3);
+        }
+        assertThatThrownBy(() -> writer.write("CD-0", new ByteArrayOutputStream()))
+                .isInstanceOfSatisfying(ReportRejected.class, rejected -> assertThat(rejected.status()).isEqualTo(404));
+        assertThatThrownBy(() -> writer.write(" ", new ByteArrayOutputStream()))
+                .isInstanceOfSatisfying(ReportRejected.class, rejected -> assertThat(rejected.status()).isEqualTo(400));
     }
 
     private static void operationalReport(JdbcTemplate jdbc, UUID reportId, String taxId, String company, LocalDate received) {

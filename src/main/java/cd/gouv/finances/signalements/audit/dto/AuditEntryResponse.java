@@ -10,5 +10,6 @@ public record AuditEntryResponse(
         String objectType,
         String objectId,
         String result,
-        Instant recordedAt) {
+        Instant recordedAt,
+        String details) {
 }

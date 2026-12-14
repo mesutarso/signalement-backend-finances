@@ -49,7 +49,7 @@ public class ReadAuditQuery {
         pageFilters.add(requested * SIZE);
         var entries = jdbc.query(
                 """
-                select id, actor_id, action, object_type, object_id, result, recorded_at
+                select id, actor_id, action, object_type, object_id, result, recorded_at, details
                 from app.audit_entry
                 """ + where + " order by recorded_at desc limit ? offset ?",
                 (row, number) -> new Stored(
@@ -59,7 +59,8 @@ public class ReadAuditQuery {
                         row.getString(4),
                         row.getString(5),
                         row.getString(6),
-                        row.getTimestamp(7).toInstant()),
+                        row.getTimestamp(7).toInstant(),
+                        row.getString(8)),
                 pageFilters.toArray());
         var names = names(entries.stream().map(Stored::actorId).filter(id -> id != null).distinct().toList());
         return new AuditPageResponse(
@@ -70,7 +71,8 @@ public class ReadAuditQuery {
                         entry.objectType(),
                         entry.objectId(),
                         entry.result(),
-                        entry.recordedAt())).toList(),
+                        entry.recordedAt(),
+                        entry.details())).toList(),
                 requested,
                 SIZE,
                 total == null ? 0 : total);
@@ -100,6 +102,7 @@ public class ReadAuditQuery {
             String objectType,
             String objectId,
             String result,
-            Instant recordedAt) {
+            Instant recordedAt,
+            String details) {
     }
 }

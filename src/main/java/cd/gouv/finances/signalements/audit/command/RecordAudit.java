@@ -18,15 +18,20 @@ public class RecordAudit {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void allowed(UUID actorId, String action, String objectType, String objectId) {
-        write(actorId, action, objectType, objectId, "allowed");
+        write(actorId, action, objectType, objectId, "allowed", null);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void allowed(UUID actorId, String action, String objectType, String objectId, String details) {
+        write(actorId, action, objectType, objectId, "allowed", details);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void refused(UUID actorId, String action, String objectType, String objectId) {
-        write(actorId, action, objectType, objectId, "refused");
+        write(actorId, action, objectType, objectId, "refused", null);
     }
 
-    private void write(UUID actorId, String action, String objectType, String objectId, String result) {
+    private void write(UUID actorId, String action, String objectType, String objectId, String result, String details) {
         auditEntryRepository.save(new AuditEntry(
                 UUID.randomUUID(),
                 actorId,
@@ -34,6 +39,7 @@ public class RecordAudit {
                 objectType,
                 objectId,
                 result,
-                clock.instant()));
+                clock.instant(),
+                details));
     }
 }
