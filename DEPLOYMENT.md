@@ -1,6 +1,6 @@
 # Backend et données — Coolify
 
-Le raccordement à l’application OCR privée est décrit dans [OCR_HERDYS.md](OCR_HERDYS.md). Les variables `HERDYS_OCR_API_TOKEN`, `HERDYS_OCR_MODEL` et `HERDYS_OCR_TIMEOUT` complètent l’URL déjà prévue. Leur présence dans le code ne signifie pas que le service est configuré en production.
+Le raccordement à l’application OCR privée est décrit dans la section [Déploiement automatique](#déploiement-automatique).
 
 Source : `https://github.com/mesutarso/signalement-backend-finances.git`, branche `main`.
 
