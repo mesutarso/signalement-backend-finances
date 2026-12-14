@@ -15,9 +15,11 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -28,6 +30,8 @@ import tools.jackson.databind.JsonNode;
 @Component
 @Slf4j
 public class FacnoReportSource implements ReportSource {
+
+    private static final int MAX_PHOTO_CONTENT_TYPE_LENGTH = 40;
 
     private final RestClient facnoRestClient;
     private final ReportProperties reportProperties;
@@ -116,7 +120,7 @@ public class FacnoReportSource implements ReportSource {
             var photoUid = imageUid(image);
             if (photoUid == null) {
                 log.warn("A report image has no identifier");
-                photos.add(new SourcedPhoto("", "application/octet-stream", new byte[0]));
+                photos.add(missingPhoto(""));
                 continue;
             }
             if (storedPhotoIndex.contains(reportUid, photoUid)) {
@@ -140,7 +144,7 @@ public class FacnoReportSource implements ReportSource {
                     .exchange((request, response) -> {
                         var status = response.getStatusCode();
                         if (status.value() == 404 || status.is5xxServerError()) {
-                            return new SourcedPhoto(uid, "application/octet-stream", new byte[0]);
+                            return missingPhoto(uid);
                         }
                         if (status.isError()) {
                             throw new ReportRejected("source", 502);
@@ -148,6 +152,8 @@ public class FacnoReportSource implements ReportSource {
                         var body = response.bodyTo(byte[].class);
                         return photo(uid, response.getHeaders().getContentType(), body == null ? new byte[0] : body);
                     });
+        } catch (InvalidMediaTypeException exception) {
+            return missingPhoto(uid);
         } catch (ReportRejected rejected) {
             throw rejected;
         } catch (RestClientException exception) {
@@ -221,7 +227,8 @@ public class FacnoReportSource implements ReportSource {
             return "application/octet-stream";
         }
         var mime = declared.split(";", 2)[0].trim();
-        return mime.length() > 40 ? mime.substring(0, 40) : mime;
+        return mime.length() > MAX_PHOTO_CONTENT_TYPE_LENGTH
+                ? mime.substring(0, MAX_PHOTO_CONTENT_TYPE_LENGTH) : mime;
     }
 
     private static String imageUid(JsonNode image) {
@@ -241,14 +248,30 @@ public class FacnoReportSource implements ReportSource {
             if (text.startsWith("data:") && separator > 5) {
                 var mime = text.substring(5, separator).split(";", 2)[0];
                 try {
-                    return new SourcedPhoto(uid, mime, Base64.getDecoder().decode(text.substring(separator + 1)));
+                    var imageType = MediaType.parseMediaType(mime);
+                    var content = Base64.getDecoder().decode(text.substring(separator + 1));
+                    return downloadedPhoto(uid, imageType, content);
                 } catch (IllegalArgumentException ignored) {
-                    return new SourcedPhoto(uid, "application/octet-stream", new byte[0]);
+                    return missingPhoto(uid);
                 }
             }
         }
-        var contentType = type == null ? "application/octet-stream" : type.toString();
-        return new SourcedPhoto(uid, contentType, body);
+        return downloadedPhoto(uid, type, body);
+    }
+
+    private static SourcedPhoto downloadedPhoto(String uid, MediaType type, byte[] content) {
+        if (type == null || MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(type)) {
+            return new SourcedPhoto(uid, MediaType.APPLICATION_OCTET_STREAM_VALUE, content);
+        }
+        var mime = (type.getType() + "/" + type.getSubtype()).toLowerCase(Locale.ROOT);
+        if (!mime.startsWith("image/") || type.isWildcardSubtype() || mime.length() > MAX_PHOTO_CONTENT_TYPE_LENGTH) {
+            return missingPhoto(uid);
+        }
+        return new SourcedPhoto(uid, mime, content);
+    }
+
+    private static SourcedPhoto missingPhoto(String uid) {
+        return new SourcedPhoto(uid, MediaType.APPLICATION_OCTET_STREAM_VALUE, new byte[0]);
     }
 
     private static LocalDateTime reportedAt(String value) {

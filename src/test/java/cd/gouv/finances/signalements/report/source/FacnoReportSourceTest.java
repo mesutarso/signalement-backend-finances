@@ -68,7 +68,8 @@ class FacnoReportSourceTest {
                 .andExpect(header("x-api-key", "test-key"))
                 .andRespond(withSuccess(PAGE, MediaType.APPLICATION_JSON));
         server.expect(requestTo(containsString("/GetImage/image-001")))
-                .andRespond(withSuccess(new byte[] {1, 2, 3}, MediaType.IMAGE_PNG));
+                .andRespond(withSuccess(new byte[] {1, 2, 3},
+                        MediaType.parseMediaType("image/png;source=facno")));
 
         var page = source.read(LocalDate.parse("2026-01-01"), LocalDate.parse("2026-11-01"), 1, 10);
 

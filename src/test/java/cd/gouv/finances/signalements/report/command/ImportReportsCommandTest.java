@@ -86,7 +86,8 @@ class ImportReportsCommandTest {
                         {"hasNext":true,"problems":[
                           {"uid":"first","reportedDateTime":"2026-12-09T10:00:00","invoiceProblemImages":[
                             {"uid":"missing-1"},{"uid":"missing-2"},{"uid":"missing-3"},
-                            {"uid":"missing-4"},{"uid":"missing-5"},{"uid":"missing-6"}
+                            {"uid":"missing-4"},{"uid":"missing-5"},{"uid":"missing-6"},
+                            {"uid":"invalid-type"},{"uid":"not-an-image"}
                           ]}
                         ]}
                         """, MediaType.APPLICATION_JSON));
@@ -94,6 +95,10 @@ class ImportReportsCommandTest {
             facno.expect(requestTo(containsString("/GetImage/missing-" + number)))
                     .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
         }
+        facno.expect(requestTo(containsString("/GetImage/invalid-type")))
+                .andRespond(withSuccess(new byte[] {1}, new MediaType("text", "invalid".repeat(8))));
+        facno.expect(requestTo(containsString("/GetImage/not-an-image")))
+                .andRespond(withSuccess(new byte[] {1}, MediaType.TEXT_PLAIN));
         facno.expect(requestTo(containsString("PageNumber=2")))
                 .andRespond(withSuccess("""
                         {"hasNext":false,"problems":[
