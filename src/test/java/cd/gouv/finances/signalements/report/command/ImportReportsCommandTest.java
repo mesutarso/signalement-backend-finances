@@ -1,15 +1,22 @@
 package cd.gouv.finances.signalements.report.command;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import cd.gouv.finances.signalements.report.ReportProperties;
+import cd.gouv.finances.signalements.report.source.FacnoReportSource;
 import cd.gouv.finances.signalements.report.repository.ReportImportRepository;
 import cd.gouv.finances.signalements.report.source.ReportSource;
 import cd.gouv.finances.signalements.report.source.SourcedPage;
 import cd.gouv.finances.signalements.report.source.SourcedPhoto;
 import cd.gouv.finances.signalements.report.source.SourcedReport;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -19,6 +26,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 
 @ExtendWith(MockitoExtension.class)
 class ImportReportsCommandTest {
@@ -63,6 +74,51 @@ class ImportReportsCommandTest {
         assertThat(second.createdReports()).isZero();
         assertThat(second.createdPhotos()).isZero();
     }
+    @Test
+    void importsLaterPagesWhenFacnoCannotServePhotos() {
+        var builder = RestClient.builder().baseUrl("https://facno.test");
+        var facno = MockRestServiceServer.bindTo(builder).build();
+        var properties = new ReportProperties(false,
+                new ReportProperties.Facno("https://facno.test", "test-key", Duration.ofSeconds(5)));
+        var source = new FacnoReportSource(builder.build(), properties, (reportId, photoId) -> false);
+        facno.expect(requestTo(containsString("PageNumber=1")))
+                .andRespond(withSuccess("""
+                        {"hasNext":true,"problems":[
+                          {"uid":"first","reportedDateTime":"2026-12-09T10:00:00","invoiceProblemImages":[
+                            {"uid":"missing-1"},{"uid":"missing-2"},{"uid":"missing-3"},
+                            {"uid":"missing-4"},{"uid":"missing-5"},{"uid":"missing-6"}
+                          ]}
+                        ]}
+                        """, MediaType.APPLICATION_JSON));
+        for (int number = 1; number <= 6; number++) {
+            facno.expect(requestTo(containsString("/GetImage/missing-" + number)))
+                    .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
+        }
+        facno.expect(requestTo(containsString("PageNumber=2")))
+                .andRespond(withSuccess("""
+                        {"hasNext":false,"problems":[
+                          {"uid":"second","reportedDateTime":"2026-12-10T10:00:00",
+                           "invoiceProblemImages":[{"uid":"available"}]}
+                        ]}
+                        """, MediaType.APPLICATION_JSON));
+        facno.expect(requestTo(containsString("/GetImage/available")))
+                .andRespond(withSuccess(new byte[] {1}, MediaType.IMAGE_PNG));
+        when(storeReport.execute(any())).thenAnswer(invocation -> {
+            SourcedReport report = invocation.getArgument(0);
+            var storedPhotos = report.photos().stream().filter(photo -> photo.content().length > 0).count();
+            return new StoreReport.Outcome(true, (int) storedPhotos);
+        });
+        when(reportImportRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var command = new ImportReportsCommand(source, storeReport, reportImportRepository, Clock.systemUTC());
+
+        var result = command.execute(LocalDate.parse("2026-12-08"), LocalDate.parse("2026-12-14"));
+
+        assertThat(result.createdReports()).isEqualTo(2);
+        assertThat(result.createdPhotos()).isEqualTo(1);
+        assertThat(result.errorCode()).isEqualTo("missing-photo");
+        facno.verify();
+    }
+
     @Test
     void recordsSourceFailuresForMonitoring() {
         when(reportImportRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));

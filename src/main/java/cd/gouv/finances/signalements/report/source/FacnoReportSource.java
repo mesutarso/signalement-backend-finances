@@ -138,10 +138,11 @@ public class FacnoReportSource implements ReportSource {
                     .uri("/GetImage/{uid}", uid)
                     .header("x-api-key", key)
                     .exchange((request, response) -> {
-                        if (response.getStatusCode().value() == 404) {
+                        var status = response.getStatusCode();
+                        if (status.value() == 404 || status.is5xxServerError()) {
                             return new SourcedPhoto(uid, "application/octet-stream", new byte[0]);
                         }
-                        if (response.getStatusCode().isError()) {
+                        if (status.isError()) {
                             throw new ReportRejected("source", 502);
                         }
                         var body = response.bodyTo(byte[].class);
