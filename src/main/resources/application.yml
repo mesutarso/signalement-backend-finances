@@ -62,11 +62,15 @@ management:
 app:
   payments:
     araka:
-      base-url: ${ARAKAPAY_BASE_URL:https://araka-api-uat.azurewebsites.net}
-      email: ${ARAKAPAY_EMAIL:}
-      password: ${ARAKAPAY_PASSWORD:}
+      base-url: ${ARAKAPAY_BASE_URL:https://secureapi-uat.arakapay.com}
+      public-key: ${ARAKA_PUBLIC_KEY:}
+      secret-key: ${ARAKA_SECRET_KEY:}
       mode: ${ARAKAPAY_MODE:sandbox}
       live-enabled: ${ARAKAPAY_LIVE_ENABLED:false}
+      low-balance-cdf: ${ARAKA_LOW_BALANCE_CDF:0}
+      webhook:
+        url: ${ARAKA_NOTIFICATION_URL:}
+        secret: ${ARAKA_WEBHOOK_SECRET:}
   sms:
     unikron:
       endpoint: ${UNIKRON_ENDPOINT:}

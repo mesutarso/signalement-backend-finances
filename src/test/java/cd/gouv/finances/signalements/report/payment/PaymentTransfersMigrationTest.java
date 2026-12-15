@@ -86,7 +86,7 @@ class PaymentTransfersMigrationTest {
                 ArakaProperties.Mode.PRODUCTION, true);
         var production = store(jdbc, registry, properties);
         var rewards = new ReadRewardsQuery(jdbc, properties);
-        var journal = new ReadPaymentJournal(jdbc, properties);
+        var journal = new ReadPaymentJournal(jdbc, properties, org.mockito.Mockito.mock(PaymentBalanceMonitor.class));
         assertThat(journal.read("sandbox", null, 0).entries().total()).isZero();
         var firstOrder = new PaymentTransfers.RewardOrder(line, null, "production", "mpesa");
         assertThat(rewards.execute(0, actor, true).items().getFirst().payment().state()).isEqualTo("ready");
@@ -185,7 +185,8 @@ class PaymentTransfersMigrationTest {
     }
 
     private static PaymentTransfers store(JdbcTemplate jdbc,BeneficiaryRegistry registry,ArakaProperties properties) {
-        var target=new PaymentTransfers(jdbc,registry,new RewardPaymentGuard(jdbc,registry),new PrimeGuard(jdbc),properties,Clock.systemUTC());
+        var target = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry), new PrimeGuard(jdbc),
+                properties, Clock.systemUTC(), org.mockito.Mockito.mock(PaymentSmsNotifications.class));
         var proxy=new ProxyFactory(target);proxy.setProxyTargetClass(true);
         var advice=new TransactionInterceptor();advice.setTransactionManager(new JdbcTransactionManager(jdbc.getDataSource()));
         advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());proxy.addAdvice(advice);

@@ -28,24 +28,36 @@ public class ReadPaymentJournal {
             with attempts as (
                 select t.id, l.prime_id, l.statement_id, s.reference_code as statement_reference,
                     t.reference, t.transaction_id, t.provider, t.amount, t.state, t.code,
-                    t.started_at, t.updated_at,
+                    t.started_at, t.updated_at, t.last_checked_at, t.provider_reason,
+                    case when t.environment='production' then (select m.status from app.payment_sms m
+                        where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='ready') end as ready_sms,
+                    case when t.environment='production' then (select m.status from app.payment_sms m
+                        where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='paid'
+                        order by m.confirmed_amount desc limit 1) end as paid_sms,
                     t.state='failed' and not l.released and not s.exceptional and s.status='authorized' as retryable,
                     row_number() over (partition by l.prime_id order by t.started_at desc, t.id desc) as attempt_number
                 from app.payment_transfer t
                 join app.payment_statement_line l on l.id=t.line_id
                 join app.payment_statement s on s.id=l.statement_id
+                join app.prime p on p.id=l.prime_id
                 where t.environment=?
             )
             """;
 
     private final JdbcTemplate jdbc;
     private final ArakaProperties properties;
+    private final PaymentBalanceMonitor balance;
 
     public record Counts(long paid, long failed, long pending, long unknown) { }
     public record Entry(UUID id, UUID rewardId, UUID statementId, String statementReference, String reference,
                         String transactionId, String provider, BigDecimal amount, String state, String code,
-                        Instant startedAt, Instant updatedAt, boolean retryable) { }
-    public record Journal(String environment, String activeEnvironment, boolean configured, Counts counts, Page<Entry> entries) { }
+                        Instant startedAt, Instant updatedAt, Instant lastCheckedAt, String providerReason,
+                        String readySms, String paidSms, boolean retryable) { }
+    public record OperatorAmounts(String operator, BigDecimal paid, BigDecimal pending, BigDecimal refused, BigDecimal uncertain) { }
+    public record Monitoring(List<OperatorAmounts> operators, long overdueTransfers, long smsIssues,
+            BigDecimal dueAmount, PaymentBalanceMonitor.Snapshot balance) { }
+    public record Journal(String environment, String activeEnvironment, boolean configured, Counts counts, Page<Entry> entries,
+            Monitoring monitoring) { }
 
     public Journal read(String requestedEnvironment, String status, int requestedPage) {
         var environment = environment(requestedEnvironment);
@@ -70,7 +82,33 @@ public class ReadPaymentJournal {
                     and (? = '' or case when state in ('queued','submitting') then 'pending' else state end = ?)
                 order by started_at desc, id desc limit ? offset ?
                 """, ReadPaymentJournal::entry, environment, status == null ? "" : status, status, SIZE, (long) page * SIZE);
-        return new Journal(environment, environment(null), properties.configured(), counts, new Page<>(entries, page, SIZE, total));
+        return new Journal(environment, environment(null), properties.configured(), counts, new Page<>(entries, page, SIZE, total), monitoring(environment));
+    }
+
+    private Monitoring monitoring(String environment) {
+        var operators = jdbc.query(SOURCE + """
+                select provider, coalesce(sum(amount) filter (where state='paid'), 0),
+                       coalesce(sum(amount) filter (where state in ('pending','queued','submitting')), 0),
+                       coalesce(sum(amount) filter (where state='failed'), 0),
+                       coalesce(sum(amount) filter (where state='unknown'), 0)
+                from attempts where attempt_number=1 group by provider order by provider
+                """, (row, index) -> new OperatorAmounts(row.getString(1), row.getBigDecimal(2), row.getBigDecimal(3),
+                row.getBigDecimal(4), row.getBigDecimal(5)), environment);
+        var overdue = jdbc.queryForObject(SOURCE + """
+                select count(*) from attempts where attempt_number=1 and state in ('queued','pending','submitting','unknown')
+                    and started_at <= current_timestamp - interval '30 minutes'
+                """, Long.class, environment);
+        var production = "production".equals(environment);
+        var smsIssues = production ? jdbc.queryForObject("""
+                select count(*) from app.payment_sms where status in ('failed','unknown')
+                   or (status in ('sending','queued') and available_at <= current_timestamp - interval '30 minutes')
+                """, Long.class) : 0L;
+        var due = production ? jdbc.queryForObject("""
+                select coalesce(sum(l.amount), 0) from app.payment_statement_line l
+                join app.payment_statement s on s.id=l.statement_id where s.status='authorized' and not l.released
+                  and not exists(select 1 from app.payment_attempt a where a.line_id=l.id and a.result='paid')
+                """, BigDecimal.class) : null;
+        return new Monitoring(operators, overdue, smsIssues, due, environment.equals(environment(null)) ? balance.current() : null);
     }
 
     public List<Entry> history(String environment, UUID rewardId) {
@@ -85,10 +123,12 @@ public class ReadPaymentJournal {
     }
 
     private static Entry entry(ResultSet row, int index) throws SQLException {
+        var checkedAt = row.getTimestamp("last_checked_at");
         return new Entry(row.getObject("id", UUID.class), row.getObject("prime_id", UUID.class),
                 row.getObject("statement_id", UUID.class), row.getString("statement_reference"), row.getString("reference"),
                 row.getString("transaction_id"), row.getString("provider"), row.getBigDecimal("amount"), row.getString("state"),
                 row.getString("code"), row.getTimestamp("started_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
-                row.getBoolean("retryable"));
+                checkedAt == null ? null : checkedAt.toInstant(), row.getString("provider_reason"),
+                row.getString("ready_sms"), row.getString("paid_sms"), row.getBoolean("retryable"));
     }
 }

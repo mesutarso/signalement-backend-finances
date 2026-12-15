@@ -30,6 +30,7 @@ public class DecidePaymentStatementCommand {
     private final PaymentStatementLineRepository paymentStatementLineRepository;
     private final Clock clock;
     private final cd.gouv.finances.signalements.report.validation.RewardPaymentGuard rewardPaymentGuard;
+    private final PaymentSmsNotifications paymentSms;
 
     @PreAuthorize("hasAuthority('payment.control')")
     @Transactional
@@ -99,6 +100,9 @@ public class DecidePaymentStatementCommand {
         }
         var dueOn = PaymentDeadline.dueOn(LocalDate.ofInstant(now, KINSHASA));
         statement.authorize(actorId, now, dueOn);
+        // Flush the JPA state before selecting the newly authorized lines through JDBC.
+        paymentStatementRepository.flush();
+        paymentSms.authorized(statement.getId());
     }
 
     private void release(UUID statementId) {

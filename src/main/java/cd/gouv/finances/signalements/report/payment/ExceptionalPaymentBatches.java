@@ -45,6 +45,7 @@ public class ExceptionalPaymentBatches {
     private final RecordPayoutCommand recordPayout;
     private final AuditEntryRepository audit;
     private final ArakaProperties araka;
+    private final PaymentSmsNotifications paymentSms;
     private final Clock clock;
 
     public record Order(@NotNull UUID id, UUID lineId, UUID previousTransferId, @Positive int amount,
@@ -116,6 +117,7 @@ public class ExceptionalPaymentBatches {
         }
         audit.save(new AuditEntry(UUID.randomUUID(), actor, "exception-payment-authorization",
                 "payment", request.requestId().toString(), "allowed", now.toInstant()));
+        if (statement != null) paymentSms.authorized(statement);
         return result(request.requestId());
     }
 

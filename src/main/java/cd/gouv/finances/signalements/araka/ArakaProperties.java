@@ -5,9 +5,10 @@ import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("app.payments.araka")
-public record ArakaProperties(URI baseUrl, String email, String password, Mode mode, boolean liveEnabled) {
+public record ArakaProperties(URI baseUrl, String publicKey, String secretKey, Mode mode, boolean liveEnabled) {
     public enum Mode { SANDBOX, PRODUCTION }
-    public static final String SANDBOX_HOST = "araka-api-uat.azurewebsites.net";
+    public static final String SANDBOX_HOST = "secureapi-uat.arakapay.com";
+    private static final String LEGACY_SANDBOX_HOST = "araka-api-uat.azurewebsites.net";
     private static final Map<String, String> PREFIXES = Map.of("MPESA", "81", "ORANGE", "84", "AIRTEL", "97", "AFRIMONEY", "90");
 
     public ArakaProperties {
@@ -17,12 +18,13 @@ public record ArakaProperties(URI baseUrl, String email, String password, Mode m
     public boolean sandbox() { return mode == Mode.SANDBOX; }
 
     public boolean configured() {
-        if (baseUrl == null || email == null || email.isBlank() || password == null || password.isBlank()) return false;
+        if (baseUrl == null || publicKey == null || publicKey.isBlank() || secretKey == null || secretKey.isBlank()) return false;
         if (baseUrl.getHost() == null || baseUrl.getUserInfo() != null || baseUrl.getQuery() != null || baseUrl.getFragment() != null) return false;
         var local = "http".equals(baseUrl.getScheme()) && "127.0.0.1".equals(baseUrl.getHost());
         if (!"https".equals(baseUrl.getScheme()) && !local) return false;
         if (sandbox()) return SANDBOX_HOST.equals(baseUrl.getHost()) || local;
-        return liveEnabled && "https".equals(baseUrl.getScheme()) && !SANDBOX_HOST.equals(baseUrl.getHost());
+        return liveEnabled && "https".equals(baseUrl.getScheme())
+                && !SANDBOX_HOST.equalsIgnoreCase(baseUrl.getHost()) && !LEGACY_SANDBOX_HOST.equalsIgnoreCase(baseUrl.getHost());
     }
 
     public static String wallet(String value) {
@@ -35,9 +37,9 @@ public record ArakaProperties(URI baseUrl, String email, String password, Mode m
 
     public static String provider(String value) {
         return switch (value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT)) {
-            case "airtel" -> "AIRTEL";
+            case "airtel", "airtelmoney", "airtel money" -> "AIRTEL";
             case "m-pesa", "mpesa" -> "MPESA";
-            case "orange" -> "ORANGE";
+            case "orange", "orangemoney", "orange money" -> "ORANGE";
             case "afrimoney" -> "AFRIMONEY";
             default -> null;
         };

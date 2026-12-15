@@ -1,13 +1,11 @@
 package cd.gouv.finances.signalements.araka;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 
-/** The reference lookup returns an array; the ID lookup uses 'status', not 'statusDescription'. */
 final class ArakaResponse {
     private ArakaResponse() { }
 
@@ -15,49 +13,55 @@ final class ArakaResponse {
 
     static ArakaResult parse(int http, JsonNode body, Order order, String expectedId, boolean requireProof) {
         if (http == 401 || http == 403) return ArakaResult.unknown("authentication");
-        if (http >= 500 || http == 429) return new ArakaResult("unknown", "provider-unavailable", null, true);
-        if (body == null || http < 200 || (http >= 300 && http != 400)) return ArakaResult.unknown("unconfirmed");
-        var candidates = new ArrayList<JsonNode>();
-        if (body.isArray()) body.forEach(candidates::add); else candidates.add(body);
-        var matches = new ArrayList<JsonNode>();
-        for (var item : candidates) {
-            var origin = text(item, "originatingTransactionId");
-            var own = text(item, "transactionReference");
-            if (origin == null && own == null) continue;
-            if (origin != null && !order.reference().equals(origin) || own != null && !order.reference().equals(own)) continue;
-            matches.add(item);
+        var unavailable = http >= 500 || http == 429;
+        var item = body == null ? null : body.path("data");
+        var matches = item != null && item.isObject() && order.reference().equals(text(item, "externalReference"));
+        var id = matches ? text(item, "systemReference") : null;
+        if (id != null && !id.matches("[A-Za-z0-9-]{1,180}")) id = null;
+        if (unavailable) {
+            return new ArakaResult("unknown", "provider-unavailable", expectedId == null ? id : null, true);
         }
-        if (matches.size() != 1) return ArakaResult.unknown(matches.size() > 1 ? "ambiguous-reference" : "reference-unconfirmed");
-        var item = matches.getFirst();
-        if (expectedId != null && !expectedId.equals(text(item, "transactionId"))) return ArakaResult.unknown("reference-unconfirmed");
-        var code = text(item, "statusCode");
-        var status = text(item, "statusDescription");
-        if (status == null) status = text(item, "status");
+        if (!matches || id == null || expectedId != null && !expectedId.equals(id)) {
+            return ArakaResult.unknown("reference-unconfirmed");
+        }
+        var code = text(body, "responseCode");
+        var status = text(item, "status");
+        if (status == null) status = text(item, "statusName");
         status = status == null ? "" : status.toUpperCase(Locale.ROOT);
-        var id = text(item, "transactionId");
         var proof = proof(item, order);
-        if (proof == Proof.MISMATCH) return ArakaResult.unknown("proof-mismatch");
-        if ("200".equals(code) && List.of("APPROVED", "SUCCESS").contains(status) && id != null && http < 300) {
+        if (proof == Proof.MISMATCH) {
+            var reported = item.path("amount");
+            var denomination = text(item, "currency");
+            var reason = reported.isNumber() && reported.asText().length() < 40 && denomination != null
+                    && denomination.matches("[A-Z]{3}") && order.amount().compareTo(reported.decimalValue()) != 0
+                    ? "Montant Araka " + reported.asText() + " " + denomination : null;
+            return new ArakaResult("unknown", "proof-mismatch", id, false, false, reason);
+        }
+        if (http == 200 && "200".equals(code) && "APPROVED".equals(status)) {
             if (requireProof && proof != Proof.VERIFIED) return new ArakaResult("unknown", "proof-incomplete", id, false);
             return new ArakaResult("paid", "approved", id, false, proof == Proof.VERIFIED);
         }
-        if ("400".equals(code) && List.of("FAILED", "TRANSACTION FAILED", "DECLINED", "REJECTED").contains(status))
-            return new ArakaResult("failed", "declined", id, false);
-        if ("202".equals(code) || List.of("PENDING", "ACCEPTED", "PROCESSING").contains(status))
+        if (http == 422 && "422".equals(code) && "DECLINED".equals(status)) {
+            var reason = text(item, "declineReason");
+            if (reason == null) reason = text(item, "message");
+            if (reason != null) reason = reason.replaceAll("(?i)\\S+@\\S+|\\b\\+?243[0-9]{9}\\b|[\\p{Cntrl}]", " ").strip();
+            return new ArakaResult("failed", "declined", id, false, false, reason);
+        }
+        if (http == 201 && "201".equals(code) && "PENDING".equals(status)) {
             return new ArakaResult("pending", "pending", id, false);
+        }
         return new ArakaResult("unknown", "unconfirmed", id, false);
     }
 
     private enum Proof { VERIFIED, INCOMPLETE, MISMATCH }
 
     private static Proof proof(JsonNode response, Order expected) {
-        var order = response.path("order");
-        var destination = response.path("destination");
-        var amount = compare(response, order, "amount",
+        var details = response.path("additionalInformation");
+        var amount = compare(response, details, "amount",
                 value -> value.matches("[0-9]{1,6}(\\.[0-9]{1,2})?") && expected.amount().compareTo(new BigDecimal(value)) == 0);
-        var currency = compare(response, order, "currency", "CDF"::equalsIgnoreCase);
-        var wallet = compare(response, destination, "walletID", value -> expected.wallet().equals(ArakaProperties.wallet(value)));
-        var provider = compare(response, destination, "provider", value -> expected.provider().equals(ArakaProperties.provider(value)));
+        var currency = compare(response, details, "currency", "CDF"::equalsIgnoreCase);
+        var wallet = compare(response, details, "walletId", value -> expected.wallet().equals(ArakaProperties.wallet(value)));
+        var provider = compare(response, details, "provider", value -> expected.provider().equals(ArakaProperties.provider(value)));
         if (List.of(amount, currency, wallet, provider).contains(Proof.MISMATCH)) return Proof.MISMATCH;
         return amount == Proof.VERIFIED && currency == Proof.VERIFIED && wallet == Proof.VERIFIED
                 ? Proof.VERIFIED : Proof.INCOMPLETE;

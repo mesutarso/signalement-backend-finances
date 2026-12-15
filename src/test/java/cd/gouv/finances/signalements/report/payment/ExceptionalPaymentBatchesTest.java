@@ -48,10 +48,10 @@ class ExceptionalPaymentBatchesTest {
                 ArakaProperties.Mode.PRODUCTION, true);
         var reports = new ReadExceptionRegime(jdbc, properties);
         var transferStore = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry),
-                new PrimeGuard(jdbc), properties, clock);
+                new PrimeGuard(jdbc), properties, clock, mock(PaymentSmsNotifications.class));
         var transfers = transactional(jdbc, transferStore, PaymentTransfers.class);
         var service = new ExceptionalPaymentBatches(jdbc, reports, registry, primes, null, null,
-                mock(AuditEntryRepository.class), properties, clock);
+                mock(AuditEntryRepository.class), properties, mock(PaymentSmsNotifications.class), clock);
         var batches = transactional(jdbc, service, ExceptionalPaymentBatches.class);
 
         var period = new ReadExceptionRegime.Period(LocalDate.parse("2026-11-01"), LocalDate.parse("2026-11-02"));

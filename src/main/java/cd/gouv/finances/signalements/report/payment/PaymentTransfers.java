@@ -1,6 +1,7 @@
 package cd.gouv.finances.signalements.report.payment;
 
 import cd.gouv.finances.signalements.araka.ArakaProperties;
+import cd.gouv.finances.signalements.araka.ArakaNotifications;
 import cd.gouv.finances.signalements.araka.ArakaResult;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.prime.BeneficiaryRegistry;
@@ -29,6 +30,7 @@ public class PaymentTransfers {
     private final PrimeGuard primeGuard;
     private final ArakaProperties properties;
     private final Clock clock;
+    private final PaymentSmsNotifications paymentSms;
 
     public record Transfer(UUID id, UUID lineId, String environment, String reference, String provider, String wallet,
             BigDecimal amount, String state, String code, String transactionId, UUID actorId, Instant startedAt, Instant updatedAt) {
@@ -279,27 +281,49 @@ public class PaymentTransfers {
         var current = read(check.transfer().id());
         if (check.lease() != null && check.lease().equals(owners.getFirst())) {
             if (List.of("submitting", "pending", "unknown").contains(current.state())) apply(current, result);
-            jdbc.update("update app.payment_transfer set lease_id = null, lease_until = null where id = ?", current.id());
+            jdbc.update("""
+                    update app.payment_transfer set lease_id=null, lease_until=null, last_checked_at=current_timestamp where id=?
+                    """, current.id());
         }
         return read(current.id());
+    }
+
+    @Transactional
+    public void applyNotification(UUID id, ArakaNotifications notifications) {
+        beneficiaries.lock();
+        var event = notifications.claim(id);
+        if (event == null) return;
+        var transfer = read(event.transferId());
+        if (List.of("submitting", "pending", "unknown").contains(transfer.state())) {
+            var result = notifications.result(event, transfer.reference(), transfer.transactionId(), transfer.amount(),
+                    transfer.wallet(), transfer.provider());
+            apply(transfer, result);
+            jdbc.update("update app.payment_transfer set last_checked_at=current_timestamp where id=?", transfer.id());
+        }
+        notifications.completed(id);
     }
 
     private void apply(Transfer current, ArakaResult result) {
         var outcome = confirm(current, result);
         jdbc.update("""
                 update app.payment_transfer set state = ?, code = ?, transaction_id = coalesce(?, transaction_id),
+                    provider_reason = case when code=? then coalesce(?, provider_reason) else ? end,
                     proof_confirmed_at = case when ? then current_timestamp end, updated_at = current_timestamp,
-                    next_check_at = current_timestamp + case when ? then interval '1 minute' else interval '30 seconds' end
+                    next_check_at = current_timestamp + case when ? then interval '1 minute'
+                        when check_count >= 10 then interval '5 minutes'
+                        when check_count >= 3 then interval '2 minutes' else interval '30 seconds' end
                 where id = ?
-                """, outcome.state(), outcome.code(), outcome.transactionId(), outcome.proofVerified(),
+                """, outcome.state(), outcome.code(), outcome.transactionId(), outcome.code(), outcome.providerReason(),
+                outcome.providerReason(), outcome.proofVerified(),
                 "queued".equals(outcome.state()), current.id());
-        if ("production".equals(current.environment()) && "paid".equals(outcome.state())) {
-            jdbc.update("""
+        if ("production".equals(current.environment()) && "paid".equals(outcome.state()) && current.lineId() != null) {
+            var statements = jdbc.queryForList("""
                     insert into app.payment_attempt (id, statement_id, line_id, operator, result, reference_code, actor_id, recorded_at)
                     select ?, l.statement_id, l.id, ?, 'paid', ?, ?, current_timestamp from app.payment_statement_line l where l.id = ?
-                    on conflict (id) do nothing
-                    """, current.id(), "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
+                    on conflict (id) do nothing returning statement_id
+                    """, UUID.class, current.id(), "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
                     current.reference(), current.actorId(), current.lineId());
+            if (!statements.isEmpty()) paymentSms.paid(statements.getFirst(), current.lineId());
         }
     }
 
@@ -307,7 +331,7 @@ public class PaymentTransfers {
         if (!"paid".equals(result.state())) {
             // A later negative status does not clear a conflicting or incomplete report of success.
             if (List.of("proof-mismatch", "proof-incomplete", "provider-transaction-reused").contains(transfer.code())) {
-                return ArakaResult.unknown(transfer.code());
+                return transfer.code().equals(result.code()) ? result : ArakaResult.unknown(transfer.code());
             }
             return result;
         }

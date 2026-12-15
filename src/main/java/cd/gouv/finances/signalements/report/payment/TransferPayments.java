@@ -1,6 +1,7 @@
 package cd.gouv.finances.signalements.report.payment;
 
 import cd.gouv.finances.signalements.araka.ArakaGateway;
+import cd.gouv.finances.signalements.araka.ArakaNotifications;
 import cd.gouv.finances.signalements.audit.command.RecordAudit;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ public class TransferPayments {
     private final PaymentTransfers transfers;
     private final ArakaGateway gateway;
     private final RecordAudit audit;
+    private final ArakaNotifications notifications;
 
     @PreAuthorize("hasAuthority('payment.execute')")
     public PaymentTransfers.Transfer send(UUID statement, UUID line, String operator, UUID request, UUID actor) {
@@ -47,7 +49,8 @@ public class TransferPayments {
         var transfer = transfers.claimSend(id);
         if (transfer == null) return;
         // An interrupted claim is reconciled by reference because submission may already have reached Araka.
-        transfers.submitted(id, gateway.send(transfer.reference(), transfer.amount(), transfer.wallet(), transfer.provider()));
+        transfers.submitted(id, gateway.send(id, transfer.reference(), transfer.amount(), transfer.wallet(), transfer.provider(),
+                notifications.callbackUrl()));
     }
 
     @PreAuthorize("hasAuthority('payment.check')")
@@ -77,6 +80,10 @@ public class TransferPayments {
 
     @Scheduled(fixedDelayString = "${app.payments.araka.reconcile-delay:15000}")
     public void reconcileDue() {
+        for (var id : notifications.due()) {
+            try { transfers.applyNotification(id, notifications); }
+            catch (RuntimeException error) { log.warn("Araka notification deferred: {}", error.getClass().getSimpleName()); }
+        }
         for (var id : transfers.due()) {
             try { reconcile(id); }
             catch (RuntimeException error) { log.warn("Payment reconciliation deferred: {}", error.getClass().getSimpleName()); }

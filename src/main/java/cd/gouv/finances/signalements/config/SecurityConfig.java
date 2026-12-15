@@ -1,6 +1,7 @@
 package cd.gouv.finances.signalements.config;
 
 import cd.gouv.finances.signalements.access.security.AccountSessionFilter;
+import cd.gouv.finances.signalements.araka.ArakaNotifications;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +25,7 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -65,6 +67,7 @@ public class SecurityConfig {
                 .addFilterBefore(new AccountSessionFilter(userDetailsService), AuthorizationFilter.class)
                 .csrf(csrfSpec -> csrfSpec
                         .csrfTokenRepository(csrf)
+                        .ignoringRequestMatchers(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, ArakaNotifications.PATH))
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED)
@@ -80,6 +83,7 @@ public class SecurityConfig {
                     requests.requestMatchers("/api/availability", "/actuator/health").permitAll();
                     requests.requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll();
                     requests.requestMatchers(HttpMethod.POST, "/api/auth").permitAll();
+                    requests.requestMatchers(HttpMethod.POST, ArakaNotifications.PATH).permitAll();
                     if (platformProperties.documentationOpen()) {
                         requests.requestMatchers("/scalar", "/scalar/**", "/v3/api-docs", "/v3/api-docs/**")
                                 .permitAll();
