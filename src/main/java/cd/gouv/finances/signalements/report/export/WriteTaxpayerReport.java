@@ -1,8 +1,10 @@
 package cd.gouv.finances.signalements.report.export;
 
 import cd.gouv.finances.signalements.report.ReportRejected;
+import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -24,7 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class WriteTaxpayerReport {
     static final ZoneId KINSHASA = ZoneId.of("Africa/Kinshasa");
 
-    private static final String FACTURES = ReadOperationalReports.DETAILS + """
+    private static final String FACTURES = ReadOperationalReports.DETAILS + ReadAdministrationReports.SELLER_SCOPE + """
             select d.*, r.reference_code,
                 coalesce(nullif(btrim(q.justification), ''), nullif(btrim(a.reason), '')) as description,
                 nullif(btrim(a.extracted->>'vatAmount'), '') as vat_amount,
@@ -41,7 +43,7 @@ public class WriteTaxpayerReport {
                 select decision, justification from app.qualification
                 where report_id = r.id order by recorded_at desc, id desc limit 1
             ) q on q.decision = 'confirm'
-            where d.tax_id = :nif and d.status = 'validated'
+            where %s and d.status = 'validated'
                 and not exists (
                     select 1 from app.duplicate_alert duplicate
                     where duplicate.status = 'confirmed'
@@ -50,15 +52,27 @@ public class WriteTaxpayerReport {
                 )
             order by d.received_at desc, d.id
             """;
+    private static final String BY_NAME = """
+            d.tax_id is null and exists (
+                select 1 from sellers s where s.id = d.id
+                    and s.tax_id is null and lower(s.seller_name) = lower(:key)
+            )
+            """;
 
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
     private final TaxpayerReportPdf pdf;
 
-    public record Export(UUID reference, String nif, String recipient, Instant issuedAt) {
+    public record Export(UUID reference, String nif, String company, String recipient, Instant issuedAt) {
         public String filename() {
-            return "dossier-contribuable-" + nif.replaceAll("[^A-Z0-9_-]", "-")
-                    + "-" + issuedAt.atZone(KINSHASA).toLocalDate() + ".pdf";
+            var identifier = nif == null ? companyFilename() : nif.replaceAll("[^A-Z0-9_-]", "-");
+            return "dossier-contribuable-" + identifier + "-" + issuedAt.atZone(KINSHASA).toLocalDate() + ".pdf";
+        }
+
+        private String companyFilename() {
+            var identifier = Normalizer.normalize(company, Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
+                    .toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]+", "-").replaceAll("^-|-$", "");
+            return identifier.isEmpty() ? reference.toString() : identifier.substring(0, Math.min(64, identifier.length()));
         }
     }
 
@@ -70,11 +84,17 @@ public class WriteTaxpayerReport {
 
     @PreAuthorize("hasAuthority('report.export') and hasAuthority('taxpayer.read') and hasAuthority('dossier.read')")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Export write(String nif, OutputStream output) throws IOException {
-        var taxId = nif.strip().toUpperCase(Locale.ROOT);
-        if (taxId.isEmpty() || taxId.length() > 40) throw new ReportRejected("taxpayer-report-nif", 400);
+    public Export write(String nif, String name, OutputStream output) throws IOException {
+        var taxId = nif == null ? "" : nif.strip().toUpperCase(Locale.ROOT);
+        var companyName = name == null ? "" : name.strip();
+        if (taxId.isEmpty() == companyName.isEmpty() || taxId.length() > 40
+                || companyName.codePointCount(0, companyName.length()) > 160) {
+            throw new ReportRejected("taxpayer-report-company", 400);
+        }
 
-        var rows = jdbc.query(FACTURES, Map.of("nif", taxId), (row, index) -> {
+        var byName = taxId.isEmpty();
+        var scope = byName ? BY_NAME : "d.tax_id = :key";
+        var rows = jdbc.query(FACTURES.formatted(scope), Map.of("key", byName ? companyName : taxId), (row, index) -> {
             var photoIds = Arrays.stream((String[]) row.getArray("photo_ids").getArray()).map(UUID::fromString).toList();
             var invoice = new Invoice(row.getString("reference_code"), row.getString("invoice_number"),
                     row.getObject("invoice_date", LocalDate.class), row.getString("amount"), row.getString("currency"),
@@ -87,8 +107,8 @@ public class WriteTaxpayerReport {
         var first = rows.getFirst();
         var company = first.registryName() != null ? first.registryName() : rows.stream()
                 .map(DossierRow::company).filter(java.util.Objects::nonNull).findFirst().orElse(null);
-        var export = new Export(UUID.randomUUID(), taxId, first.service(), clock.instant());
-        pdf.write(output, export, company, rows.stream().map(DossierRow::invoice).toList(),
+        var export = new Export(UUID.randomUUID(), byName ? null : taxId, company, first.service(), clock.instant());
+        pdf.write(output, export, rows.stream().map(DossierRow::invoice).toList(),
                 id -> jdbc.queryForObject("select content from app.report_photo where id=:id", Map.of("id", id), byte[].class));
         return export;
     }

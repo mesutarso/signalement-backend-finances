@@ -28,7 +28,8 @@ public class TaxpayerReportController {
     private final RecordAudit audit;
 
     @GetMapping(value = "/api/taxpayers/report.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
-    public ResponseEntity<InputStreamResource> download(@RequestParam String nif,
+    public ResponseEntity<InputStreamResource> download(@RequestParam(required = false) String nif,
+                                                        @RequestParam(required = false) String name,
                                                         @AuthenticationPrincipal AccountUserDetails account) {
         Path file = null;
         boolean transferring = false;
@@ -36,15 +37,18 @@ public class TaxpayerReportController {
             file = Files.createTempFile("signalements-contribuable-", ".pdf");
             WriteTaxpayerReport.Export export;
             try (var output = Files.newOutputStream(file)) {
-                export = report.write(nif, output);
+                export = report.write(nif, name, output);
             }
             var response = ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
                     .contentLength(Files.size(file))
                     .header(HttpHeaders.CACHE_CONTROL, "private, no-store, no-transform")
                     .header(HttpHeaders.CONTENT_DISPOSITION,
                             ContentDisposition.attachment().filename(export.filename()).build().toString());
-            audit.allowed(account.getAccountId(), "taxpayer-report-pdf", "taxpayer", export.nif() + " / " + export.reference(),
-                    export.recipient() == null ? "Service opérationnel non renseigné" : export.recipient());
+            var byName = export.nif() == null;
+            var objectId = byName ? "nom:" + export.reference() : export.nif() + " / " + export.reference();
+            var details = byName ? export.company() : export.recipient();
+            audit.allowed(account.getAccountId(), "taxpayer-report-pdf", "taxpayer", objectId,
+                    details == null ? "Service opérationnel non renseigné" : details);
             var stream = Files.newInputStream(file, StandardOpenOption.READ, StandardOpenOption.DELETE_ON_CLOSE);
             transferring = true;
             return response.body(new InputStreamResource(stream));
