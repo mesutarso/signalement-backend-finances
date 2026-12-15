@@ -3,9 +3,12 @@ package cd.gouv.finances.signalements.araka;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -18,6 +21,9 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 @RequiredArgsConstructor
 public class ArakaGateway {
+    private static final String TRANSFERS = "/v1/vas/mobilemoney/";
+    private static final String CURRENCY = "CDF";
+    private static final BigDecimal MAX_AMOUNT = new BigDecimal("999999.99");
     private final ArakaProperties properties;
     private final RestClient arakaRestClient;
     private final CircuitBreaker arakaCircuitBreaker;
@@ -27,11 +33,18 @@ public class ArakaGateway {
     private String token;
     private Instant tokenUntil = Instant.MIN;
 
-    public ArakaResult send(String reference, BigDecimal amount, String wallet, String provider) {
+    public ArakaResult send(UUID transferId, String reference, BigDecimal amount, String wallet, String provider) {
+        return send(transferId, reference, amount, wallet, provider, null);
+    }
+
+    public ArakaResult send(UUID transferId, String reference, BigDecimal amount, String wallet, String provider, URI notificationUrl) {
         if (!properties.configured()) return ArakaResult.deferred("not-configured");
-        if (!properties.permits(wallet, provider)) return ArakaResult.failed("recipient-blocked");
-        if (reference == null || !reference.matches("[A-Za-z0-9]{1,20}") || amount == null || amount.signum() <= 0
-                || amount.scale() > 2 || amount.compareTo(new BigDecimal("999999.99")) > 0) return ArakaResult.failed("invalid-order");
+        var recipient = ArakaProperties.wallet(wallet);
+        var operator = ArakaProperties.provider(provider);
+        if (!properties.permits(recipient, operator)) return ArakaResult.failed("recipient-blocked");
+        if (transferId == null || !validReference(reference) || amount == null || amount.signum() <= 0
+                || amount.scale() > 2 || amount.compareTo(MAX_AMOUNT) > 0) return ArakaResult.failed("invalid-order");
+        var order = new ArakaResponse.Order(reference, amount, recipient, operator);
         return guarded(() -> {
             String auth;
             try {
@@ -40,26 +53,65 @@ public class ArakaGateway {
                 return new ArakaResult("queued", "authentication-unavailable", null, true);
             }
             if (auth == null) return ArakaResult.deferred("authentication");
-            var payload = Map.of("order", Map.of("transactionReference", reference, "amount", amount, "currency", "CDF"),
-                    "destination", Map.of("provider", provider, "walletID", wallet));
-            var response = request("/api/Pay/sendmobilemoney", payload, auth);
+            var response = request(TRANSFERS + "createtransfer", formatTransfer(order, notificationUrl), auth, transferId);
             if (response.http() == 401) invalidate(auth);
-            var order = new ArakaResponse.Order(reference, amount, wallet, provider);
             return ArakaResponse.parse(response.http(), response.body(), order, null, !properties.sandbox());
         }, false);
     }
 
     public ArakaResult lookup(String reference, String transactionId, BigDecimal amount, String wallet, String provider) {
         if (!properties.configured()) return ArakaResult.unknown("not-configured");
+        var recipient = ArakaProperties.wallet(wallet);
+        var operator = ArakaProperties.provider(provider);
+        if (!validReference(reference) || amount == null || recipient == null || operator == null) {
+            return ArakaResult.unknown("invalid-order");
+        }
+        var order = new ArakaResponse.Order(reference, amount, recipient, operator);
         return guarded(() -> {
             var auth = authentication();
             if (auth == null) return ArakaResult.unknown("authentication");
-            // Always use the original reference: this also detects duplicate provider transactions.
-            var response = request("/api/Reporting/transactionstatusbyreference/" + reference, null, auth);
+            var response = request(TRANSFERS + "reporting/getstatusbyexternalreference/" + reference, null, auth, null);
             if (response.http() == 401) invalidate(auth);
-            var order = new ArakaResponse.Order(reference, amount, wallet, provider);
             return ArakaResponse.parse(response.http(), response.body(), order, transactionId, !properties.sandbox());
         }, true);
+    }
+
+    public record Balance(BigDecimal available, BigDecimal reserved, String code) { }
+
+    public Balance balance() {
+        if (!properties.configured()) return new Balance(null, null, "not-configured");
+        if (!capacity.tryAcquire()) return new Balance(null, null, "busy");
+        try {
+            var auth = authentication();
+            if (auth == null) return new Balance(null, null, "authentication");
+            var response = request("/v1/balance/" + CURRENCY, null, auth, null);
+            if (response.http() == 401) invalidate(auth);
+            if (response.http() == 401 || response.http() == 403) return new Balance(null, null, "authentication");
+            if (response.http() != 200 || response.body() == null) return new Balance(null, null, "unavailable");
+            var data = response.body().path("data");
+            var available = data.path("balance");
+            var reserved = data.path("reservedBalance");
+            if (!CURRENCY.equals(ArakaResponse.text(data, "currency")) || !available.isNumber()) {
+                return new Balance(null, null, "unavailable");
+            }
+            return new Balance(available.decimalValue(), reserved.isNumber() ? reserved.decimalValue() : null, "available");
+        } catch (RestClientException | IllegalArgumentException failure) {
+            return new Balance(null, null, "unavailable");
+        } finally {
+            capacity.release();
+        }
+    }
+
+    private static boolean validReference(String reference) {
+        return reference != null && reference.matches("[A-Za-z0-9][A-Za-z0-9-]{0,19}");
+    }
+
+    private static Map<String, Object> formatTransfer(ArakaResponse.Order order, URI notificationUrl) {
+        var walletId = order.wallet().substring(1);
+        var payload = new HashMap<String, Object>(Map.of("externalReference", order.reference(), "amount", order.amount().setScale(2),
+                "currency", CURRENCY, "walletId", walletId, "customer", Map.of("phone", walletId)));
+        if (notificationUrl != null) payload.put("notificationUrl", notificationUrl.toASCIIString());
+        return payload;
     }
 
     private ArakaResult guarded(java.util.function.Supplier<ArakaResult> call, boolean inquiry) {
@@ -73,11 +125,11 @@ public class ArakaGateway {
 
     private synchronized String authentication() {
         if (token != null && clock.instant().isBefore(tokenUntil)) return token;
-        var response = request("/api/login", Map.of("emailAddress", properties.email(), "password", properties.password()), null);
-        token = response.http() == 200 && response.body() != null ? response.body().path("token").asText("") : null;
-        if (token == null || token.isBlank() || token.length() > 16000) { token = null; return null; }
-        // Conservative cache; an HTTP 401 invalidates it without replaying the payout POST.
-        tokenUntil = clock.instant().plusSeconds(240);
+        var response = request("/v1/auth/token", Map.of("publicKey", properties.publicKey(), "secretKey", properties.secretKey()), null, null);
+        token = response.http() == 200 && response.body() != null ? response.body().path("accessToken").asText("") : null;
+        if (token == null || !token.matches("[A-Za-z0-9._~-]{1,16000}")) { token = null; return null; }
+        var expiresIn = response.body().path("expiresIn").asInt(0);
+        tokenUntil = clock.instant().plusSeconds(Math.clamp((long) expiresIn - 15, 0, 240));
         return token;
     }
 
@@ -85,10 +137,11 @@ public class ArakaGateway {
 
     private record Response(int http, JsonNode body) { }
 
-    private Response request(String path, Object payload, String auth) {
+    private Response request(String path, Object payload, String auth, UUID idempotencyKey) {
         var request = payload == null ? arakaRestClient.get() : arakaRestClient.post();
         var spec = request.uri(properties.baseUrl().resolve(path)).accept(MediaType.APPLICATION_JSON);
         if (auth != null) spec.header("Authorization", "Bearer " + auth);
+        if (idempotencyKey != null) spec.header("Idempotency-Key", idempotencyKey.toString());
         if (payload != null) {
             var bytes = mapper.writeValueAsBytes(payload);
             ((RestClient.RequestBodySpec) spec).contentType(MediaType.APPLICATION_JSON).contentLength(bytes.length).body(bytes);

@@ -12,7 +12,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(ArakaProperties.class)
+@EnableConfigurationProperties({ArakaProperties.class, ArakaWebhookProperties.class})
 public class ArakaConfiguration {
     @Bean RestClient arakaRestClient(RestClient.Builder builder) {
         var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();

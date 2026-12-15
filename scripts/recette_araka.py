@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Isolated Araka HTTP acceptance. Only local provider stubs; never loads merchant credentials."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
@@ -10,6 +12,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import threading
+import time
 import uuid
 from urllib.parse import urlparse
 import requests
@@ -18,6 +21,8 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('recipe',ROOT/'scripts/recette_validation.py')
 recipe=importlib.util.module_from_spec(spec);spec.loader.exec_module(recipe)
 CALLS=[];TRANSACTIONS={};MODE='normal'
+CALLBACK_URL='https://fixture.invalid/notification'
+WEBHOOK_SECRET='fixture-webhook-signing-secret'
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self,*_): pass
@@ -25,27 +30,36 @@ class Provider(BaseHTTPRequestHandler):
         raw=json.dumps(body).encode();self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def do_POST(self):
         body=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
-        if self.path=='/api/login':
-            assert body=={'emailAddress':'fixture-email','password':'fixture-password'}
-            return self.reply(200,{'token':'fixture-token'})
-        assert self.path=='/api/Pay/sendmobilemoney'
+        if self.path=='/v1/auth/token':
+            assert body=={'publicKey':'fixture-public','secretKey':'fixture-secret'}
+            return self.reply(200,{'accessToken':'fixture-token','expiresIn':600})
+        assert self.path=='/v1/vas/mobilemoney/createtransfer'
         assert self.headers.get('Authorization')=='Bearer fixture-token'
-        assert set(body)=={'order','destination'}
-        assert body['order']['currency']=='CDF' and body['order']['amount']==5000
-        ref=body['order']['transactionReference'];wallet=body['destination']['walletID']
+        assert uuid.UUID(self.headers['Idempotency-Key'])
+        assert set(body)=={'externalReference','amount','currency','walletId','customer','notificationUrl'}
+        assert body['notificationUrl']==CALLBACK_URL
+        assert body['currency']=='CDF' and body['amount']==5000
+        ref=body['externalReference'];wallet=body['walletId']
         assert len(ref)<=20 and ref not in TRANSACTIONS
-        assert wallet.startswith('+243') and wallet[-1] in '1234'
-        assert body['destination']['provider'] in ['MPESA','AIRTEL','ORANGE','AFRIMONEY']
+        assert wallet.startswith('243') and len(wallet)==12 and wallet.isdecimal() and wallet[-1] in '1234'
+        assert body['customer']=={'phone':wallet}
         CALLS.append(body)
-        state='APPROVED' if wallet[-1] in '12' else 'FAILED'
-        TRANSACTIONS[ref]={'transactionId':'T-'+ref,'originatingTransactionId':ref,'transactionReference':ref,'status':state,'statusCode':'200' if state=='APPROVED' else '400'}
+        approved=wallet[-1] in '12'
+        state='Approved' if approved else 'Declined'
+        http=200 if approved else 422
+        TRANSACTIONS[ref]=(http,{'responseCode':str(http),'responseDescription':state,'data':{
+            'systemReference':'T-'+ref,'externalReference':ref,'status':state,'amount':body['amount'],
+            'currency':body['currency'],'additionalInformation':{'walletId':wallet}}})
         if MODE=='uncertain':return self.reply(500,{})
-        if MODE=='pending':return self.reply(202,{'statusCode':'202','statusDescription':'ACCEPTED','originatingTransactionId':ref,'transactionId':'T-'+ref})
-        return self.reply(200 if state=='APPROVED' else 400,{'statusCode':'200' if state=='APPROVED' else '400','statusDescription':state if state=='APPROVED' else 'Transaction Failed','originatingTransactionId':ref,**({'transactionId':'T-'+ref} if state=='APPROVED' else {})})
+        return self.reply(201,{'responseCode':'201','responseDescription':'Pending','data':{
+            'systemReference':'T-'+ref,'externalReference':ref,'status':'Pending'}})
     def do_GET(self):
-        assert self.path.startswith('/api/Reporting/transactionstatusbyreference/')
+        assert self.headers.get('Authorization')=='Bearer fixture-token'
+        if self.path=='/v1/balance/CDF':
+            return self.reply(200,{'responseCode':'200','data':{'currency':'CDF','balance':80000,'reservedBalance':0}})
+        assert self.path.startswith('/v1/vas/mobilemoney/reporting/getstatusbyexternalreference/')
         ref=self.path.rsplit('/',1)[-1]
-        return self.reply(200,[TRANSACTIONS[ref]] if ref in TRANSACTIONS else [])
+        return self.reply(*TRANSACTIONS.get(ref,(404,{'responseCode':'404','data':{}})))
 
 
 def main():
@@ -58,7 +72,8 @@ def main():
         return r.stdout.strip()
     sql('create database '+database+';',cfg['database'])
     source=ThreadingHTTPServer(('127.0.0.1',0),Provider);threading.Thread(target=source.serve_forever,daemon=True).start()
-    env=dict(os.environ,SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:65434/'+database,SPRING_DATASOURCE_USERNAME=cfg['databaseUser'],SPRING_DATASOURCE_PASSWORD=cfg['databasePassword'],SPRING_DATA_REDIS_HOST='127.0.0.1',SPRING_DATA_REDIS_PORT='65435',SPRING_DATA_REDIS_PASSWORD=cfg['redisPassword'],SPRING_SESSION_REDIS_NAMESPACE=database,SERVER_PORT=str(args.port),ACCESS_ADMIN_USERNAME='validation-admin',ACCESS_ADMIN_PASSWORD=cfg['adminPassword'],REPORTS_SCHEDULE_ENABLED='false',REPORTS_IMPORT_ON_STARTUP='false',REPORT_ANALYSIS_ENABLED='false',ARAKAPAY_BASE_URL=f'http://127.0.0.1:{source.server_port}',ARAKAPAY_EMAIL='fixture-email',ARAKAPAY_PASSWORD='fixture-password',ARAKAPAY_MODE='sandbox',ARAKAPAY_LIVE_ENABLED='false')
+    env=dict(os.environ,SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:65434/'+database,SPRING_DATASOURCE_USERNAME=cfg['databaseUser'],SPRING_DATASOURCE_PASSWORD=cfg['databasePassword'],SPRING_DATA_REDIS_HOST='127.0.0.1',SPRING_DATA_REDIS_PORT='65435',SPRING_DATA_REDIS_PASSWORD=cfg['redisPassword'],SPRING_SESSION_REDIS_NAMESPACE=database,SERVER_PORT=str(args.port),ACCESS_ADMIN_USERNAME='validation-admin',ACCESS_ADMIN_PASSWORD=cfg['adminPassword'],REPORTS_SCHEDULE_ENABLED='false',REPORTS_IMPORT_ON_STARTUP='false',REPORT_ANALYSIS_ENABLED='false',ARAKAPAY_BASE_URL=f'http://127.0.0.1:{source.server_port}',ARAKA_PUBLIC_KEY='fixture-public',ARAKA_SECRET_KEY='fixture-secret',ARAKAPAY_MODE='sandbox',ARAKAPAY_LIVE_ENABLED='false')
+    env.update(ARAKA_NOTIFICATION_URL=CALLBACK_URL, ARAKA_WEBHOOK_SECRET=WEBHOOK_SECRET)
     jar=args.runtime.parent/(database+'.jar')
     shutil.copy2(ROOT/'target/signalements-0.0.1-SNAPSHOT.jar',jar)
     backend=None
@@ -77,7 +92,10 @@ def main():
                 orders=recipe.call(admin,'GET','/api/payment-transfers')['transfers']
                 return next((order for order in orders if order['id']==transfer['id']
                              and order['state'] not in ('queued','submitting')),None)
-            return recipe.until(observed)
+            order=recipe.until(observed)
+            if order['state']=='pending' and MODE=='normal':
+                return recipe.call(admin,'POST',f"/api/payment-transfers/{order['id']}/checks")
+            return order
         clients={}
         for role in ['AGENT','SUPERVISOR','AUDITOR','CELLULE','CABINET','PAYMASTER']:
             recipe.call(admin,'POST','/api/accounts',dict(username='araka-'+role.lower(),password=cfg['adminPassword'],role=role),201)
@@ -96,7 +114,7 @@ def main():
             for n in range(1,5):
                 t=recipe.call(admin,'POST','/api/payment-transfers/tests',dict(requestId=str(uuid.uuid4()),phone=f'+243{prefix}000000{n}',operator=operator))
                 assert after_send(t)['state']==('paid' if n<=2 else 'failed')
-        recipe.check('All sixteen documented provider success/failure cases map to final states',len(CALLS)==17)
+        recipe.check('All sixteen fixture success/failure cases map to final states',len(CALLS)==17)
         for phone,operator in [('0827243119','mpesa'),('0840000001','mpesa'),('0810000005','mpesa')]:
             recipe.call(admin,'POST','/api/payment-transfers/tests',dict(requestId=str(uuid.uuid4()),phone=phone,operator=operator),400)
         recipe.check('Real numbers and mismatched operators are blocked before any provider call',len(CALLS)==17)
@@ -152,6 +170,22 @@ def main():
         admin=recipe.login('validation-admin',cfg['adminPassword'])
         assert after_send(queued)['state']=='paid'
         recipe.check('A queued order is dispatched once after restarting the application',len(CALLS)==before+1)
+        MODE='pending'
+        callback_order=recipe.call(admin,'POST','/api/payment-transfers/tests',
+                                   dict(requestId=str(uuid.uuid4()),phone='0810000001',operator='mpesa'))
+        callback_order=after_send(callback_order)
+        assert callback_order['state']=='pending'
+        body=json.dumps(TRANSACTIONS[callback_order['reference']][1]).encode()
+        headers={'Content-Type':'application/json','X-API-Timestamp':str(int(time.time())),
+                 'X-API-Nonce':uuid.uuid4().hex,'X-API-Signature':'invalid'}
+        callback_endpoint=recipe.BASE+'/api/araka/notification'
+        assert requests.post(callback_endpoint,data=body,headers=headers,timeout=10).status_code==401
+        headers['X-API-Signature']=base64.b64encode(hmac.digest(WEBHOOK_SECRET.encode(),body,'sha256')).decode()
+        assert requests.post(callback_endpoint,data=body,headers=headers,timeout=10).status_code==204
+        assert requests.post(callback_endpoint,data=body,headers=headers,timeout=10).status_code==204
+        recipe.until(lambda:sql(f"select state from app.payment_transfer where id='{callback_order['id']}';")=='paid')
+        recipe.check('The public signed callback is accepted once and reconciles the sandbox payout',
+                     sql('select count(*) from app.araka_notification where processed_at is not null;')=='1')
         cfg.update(recetteDatabase=database,statementId=statement,adminUsername='validation-admin',paymasterUsername='araka-paymaster')
         args.runtime.write_text(json.dumps(cfg))
         result={'passed':len(recipe.CHECKS),'checks':recipe.CHECKS}

@@ -18,7 +18,9 @@ Le réseau externe `coolify` doit exister sur le serveur et être partagé avec 
 
 ## Variables
 
-La livraison Araka ajoute V46. Configurer `ARAKAPAY_EMAIL`, `ARAKAPAY_PASSWORD` et l’URL UAT `ARAKAPAY_BASE_URL=https://araka-api-uat.azurewebsites.net`. Le Compose impose `ARAKAPAY_MODE=sandbox` et `ARAKAPAY_LIVE_ENABLED=false` ; aucune récompense réelle n’est acquittée par les essais. Sauvegarder PostgreSQL avant la migration, déployer le backend avant le frontend, puis vérifier `/etats`, les numéros sandbox, le suivi et l’absence d’effet sur les paiements réels. Ne pas activer les versements de production avant le GO explicite.
+Pour Araka Merchant API v1, configurer `ARAKA_PUBLIC_KEY`, `ARAKA_SECRET_KEY` et `ARAKAPAY_BASE_URL=https://secureapi-uat.arakapay.com` en recette. Le Compose sélectionne par défaut `ARAKAPAY_MODE=sandbox` et `ARAKAPAY_LIVE_ENABLED=false`. L’API de production est `https://api.arakapay.com`. Vérifier les ordres v0 encore en attente dans le portail Araka avant de basculer le suivi vers la v1.
+
+Pour recevoir les notifications, activer leur signature dans le portail Araka et configurer la même valeur dans `ARAKA_WEBHOOK_SECRET` côté backend. Renseigner `ARAKA_NOTIFICATION_URL=https://signalement-facno.io/notification` sur le backend et déployer le frontend qui expose cette route. L’application vérifie la signature et conserve la notification avant de répondre `204`. Le rapprochement par référence continue pour les notifications manquantes. Le seuil d’alerte du solde est configurable avec `ARAKA_LOW_BALANCE_CDF`.
 
 Configurer `UNIKRON_APP_KEY` et, si nécessaire, `UNIKRON_SENDER_ID` dans Coolify. Le Compose de production sélectionne Unikron v2 et le mode production. L’envoi d’un SMS se fait depuis une action du portail. Le bouton de test est réservé au mode développement.
 
