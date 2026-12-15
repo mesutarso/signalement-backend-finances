@@ -9,6 +9,7 @@ public record UnikronProperties(String endpoint, String username, String appKey,
     public enum Mode { DEVELOPMENT, PRODUCTION }
     public static final String TEST_PHONE = "0827243119";
     public static final Set<String> TEST_RECIPIENTS = Set.of("243827243119", "243852214059");
+    private static final String V2_SEND_PATH = "/api/v2/sms/send";
 
     public UnikronProperties {
         senderId = senderId == null || senderId.isBlank() ? "FACNO RDC" : senderId.trim();
@@ -16,12 +17,21 @@ public record UnikronProperties(String endpoint, String username, String appKey,
     }
 
     public boolean configured() {
-        if (blank(username) || blank(appKey) || blank(endpoint) || senderId.length() > 11) return false;
+        if (blank(appKey) || blank(endpoint) || senderId.length() > 11) return false;
         try {
             var uri = URI.create(endpoint);
             return uri.getHost() != null && uri.getUserInfo() == null && uri.getFragment() == null
+                    && (usesV2(uri) || !blank(username))
                     && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
         } catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    static boolean usesV2(URI endpoint) {
+        return V2_SEND_PATH.equals(endpoint.getPath());
+    }
+
+    public String apiVersion() {
+        return usesV2(URI.create(endpoint)) ? "v2" : "v0.2";
     }
 
     public static String cleanPhone(String phone) {

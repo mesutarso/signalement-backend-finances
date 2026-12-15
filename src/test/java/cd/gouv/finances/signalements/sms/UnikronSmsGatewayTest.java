@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
@@ -110,6 +111,52 @@ class UnikronSmsGatewayTest {
         assertThat(rejection.storedStatus()).isEqualTo("failed");
         assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Test").code()).isEqualTo("rate-limited");
         assertThat(circuit.getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        server.verify();
+    }
+
+    @Test
+    void doesNotMarkAProviderErrorAsAcceptedWhenHttpSucceeds() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(ENDPOINT))
+                .andRespond(withSuccess("{\"state\":\"error\",\"message\":\"Message non fourni\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ENDPOINT))
+                .andRespond(withSuccess("<html>Erreur</html>", MediaType.TEXT_HTML));
+        var gateway = new UnikronSmsGateway(properties(), builder.build(),
+                new UnikronConfiguration().unikronCircuitBreaker(), new ObjectMapper());
+        var rejected = gateway.send(UnikronProperties.TEST_PHONE, "Test");
+        assertThat(rejected).isEqualTo(new SmsResult("rejected", "provider-rejected", 200));
+        assertThat(rejected.storedStatus()).isEqualTo("failed");
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Test"))
+                .isEqualTo(new SmsResult("unknown", "invalid-response", 200));
+        server.verify();
+    }
+
+    @Test
+    void usesTheV2ContractAndRequiresAnAcknowledgementForTheRequestedNumber() {
+        var endpoint = "https://sms.example.invalid/api/v2/sms/send";
+        var properties = new UnikronProperties(endpoint, null, "fixture-key", null, null);
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(endpoint)).andExpect(method(HttpMethod.POST))
+                .andExpect(header("Authorization", "Bearer fixture-key"))
+                .andExpect(content().json("""
+                        {"number":"+243827243119","text":"Message de recette","sender":"FACNO RDC"}
+                        """, JsonCompareMode.STRICT))
+                .andRespond(withSuccess("""
+                        {"status":"processed","results":[{"number":"+243827243119","status":"SUBMITTED","error":null,"sms_id":"test-42"}]}
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint)).andRespond(withSuccess("""
+                {"status":"processed","results":[{"number":"+243827243119","status":"FAILED","error":"insufficient credits"}]}
+                """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint)).andRespond(withSuccess("""
+                {"status":"processed","results":[{"number":"+243852214059","status":"SUBMITTED","error":null,"sms_id":"test-43"}]}
+                """, MediaType.APPLICATION_JSON));
+        var gateway = new UnikronSmsGateway(properties, builder.build(),
+                new UnikronConfiguration().unikronCircuitBreaker(), new ObjectMapper());
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Message de recette").status()).isEqualTo("accepted");
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Test").storedStatus()).isEqualTo("failed");
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Test").code()).isEqualTo("recipient-unconfirmed");
         server.verify();
     }
 }

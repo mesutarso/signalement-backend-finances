@@ -1,19 +1,19 @@
 package cd.gouv.finances.signalements.report.message;
 
 import cd.gouv.finances.signalements.report.dto.DocumentModelResponse;
+import cd.gouv.finances.signalements.sms.UnikronProperties;
+import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@RequiredArgsConstructor
 public class ReadDocumentModelsQuery {
 
     private final JdbcTemplate jdbc;
-
-    public ReadDocumentModelsQuery(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
-    }
+    private final UnikronProperties sms;
 
     @PreAuthorize("hasAuthority('template.read')")
     @Transactional(readOnly = true)
@@ -27,7 +27,10 @@ public class ReadDocumentModelsQuery {
                 row.getString(1),
                 DeclarantMessageText.effectivePattern(row.getString(1), row.getString(2), row.getObject(4) == null),
                 row.getTimestamp(3).toInstant()));
-        return new DocumentModelResponse(models, DeclarantMessageText.SMS_LIMIT, referenceLength());
+        var configured = sms.configured();
+        var status = new DocumentModelResponse.SmsStatus(sms.mode() == UnikronProperties.Mode.PRODUCTION, configured,
+                configured ? sms.apiVersion() : null);
+        return new DocumentModelResponse(models, DeclarantMessageText.SMS_LIMIT, referenceLength(), status);
     }
 
     public int referenceLength() {

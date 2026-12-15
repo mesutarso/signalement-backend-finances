@@ -25,7 +25,10 @@ class UnikronLiveTest {
             var diagnostic = System.getenv("UNIKRON_LIVE_DIAGNOSTIC_PATH");
             if (diagnostic != null && !response.getStatusCode().is2xxSuccessful()) {
                 var text = new String(response.getBody().readNBytes(8192), StandardCharsets.UTF_8)
-                        .replace(properties.appKey(), "[redacted]").replace(properties.username(), "[redacted]");
+                        .replace(properties.appKey(), "[redacted]");
+                if (properties.username() != null && !properties.username().isBlank()) {
+                    text = text.replace(properties.username(), "[redacted]");
+                }
                 var path = Path.of(diagnostic);
                 if (!Files.exists(path)) Files.createFile(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
                 Files.writeString(path, text);

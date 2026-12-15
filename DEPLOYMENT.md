@@ -18,9 +18,9 @@ Le réseau externe `coolify` doit exister sur le serveur et être partagé avec 
 
 ## Variables
 
-La livraison Araka ajoute V46. Configurer `ARAKAPAY_EMAIL`, `ARAKAPAY_PASSWORD` et l’URL UAT `ARAKAPAY_BASE_URL=https://araka-api-uat.azurewebsites.net`. Le Compose impose `ARAKAPAY_MODE=sandbox` et `ARAKAPAY_LIVE_ENABLED=false` ; aucune récompense réelle n’est acquittée par les essais. Sauvegarder PostgreSQL avant la migration, déployer le backend avant le frontend, puis vérifier `/etats`, les numéros sandbox, le suivi et l’absence d’effet sur les paiements réels. Ne pas activer les versements de production avant le GO explicite. Les SMS restent limités à leurs deux numéros et utilisent `FACNO RDC`.
+La livraison Araka ajoute V46. Configurer `ARAKAPAY_EMAIL`, `ARAKAPAY_PASSWORD` et l’URL UAT `ARAKAPAY_BASE_URL=https://araka-api-uat.azurewebsites.net`. Le Compose impose `ARAKAPAY_MODE=sandbox` et `ARAKAPAY_LIVE_ENABLED=false` ; aucune récompense réelle n’est acquittée par les essais. Sauvegarder PostgreSQL avant la migration, déployer le backend avant le frontend, puis vérifier `/etats`, les numéros sandbox, le suivi et l’absence d’effet sur les paiements réels. Ne pas activer les versements de production avant le GO explicite.
 
-Pour cette livraison, configurer `UNIKRON_ENDPOINT`, `UNIKRON_USER_NAME`, `UNIKRON_APP_KEY` et, si nécessaire, `UNIKRON_SENDER_ID` dans Coolify. Le Compose impose `UNIKRON_MODE=development` : seuls `243827243119` et `243852214059` sont admis. Ce verrou doit rester en place jusqu’au GO explicite. Aucun envoi automatique des brouillons n’est déclenché.
+Configurer `UNIKRON_APP_KEY` et, si nécessaire, `UNIKRON_SENDER_ID` dans Coolify. Le Compose de production sélectionne Unikron v2 et le mode production. L’envoi d’un SMS se fait depuis une action du portail. Le bouton de test est réservé au mode développement.
 
 La livraison inclut les migrations V44 (validation et récompenses configurables) et V45 (état courant des envois SMS). Sauvegarder la base avant leur application. Déployer le backend puis le frontend, puis vérifier la connexion, la file agent, les dossiers à vérifier, `/recompenses`, `/regles` et `/messages`. Les anciennes routes `/points` et `/primes` sont supprimées.
 
@@ -51,4 +51,4 @@ Validation locale : images frontend/backend construites ; quatre services sains 
 
 ## Livraison du 19 novembre 2026 — complétion des factures
 
-La migration additive V49 rattache chaque SMS de nouvelle photo à sa demande. Déployer le backend avant le frontend, après sauvegarde PostgreSQL. Le nouveau moteur reclasse les pièces illisibles ou sans NIF parmi les dossiers à compléter, en réutilisant les lectures disponibles. Les protections des paiements en cours et des dossiers historiques sont conservées. Le frontend précédent doit être remplacé avec cette livraison : la confirmation TVA requiert désormais une référence de contrôle. Le mode SMS reste `development`, avec les deux destinataires de recette déjà autorisés.
+La migration additive V49 rattache chaque SMS de nouvelle photo à sa demande. Déployer le backend avant le frontend, après sauvegarde PostgreSQL. Le nouveau moteur reclasse les pièces illisibles ou sans NIF parmi les dossiers à compléter, en réutilisant les lectures disponibles. Les protections des paiements en cours et des dossiers historiques sont conservées. Le frontend précédent doit être remplacé avec cette livraison : la confirmation TVA requiert désormais une référence de contrôle.
