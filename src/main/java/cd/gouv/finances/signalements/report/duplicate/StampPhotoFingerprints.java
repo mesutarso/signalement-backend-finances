@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.report.duplicate;
 
+import cd.gouv.finances.signalements.Sha256;
 import cd.gouv.finances.signalements.report.repository.ReportPhotoRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -25,7 +26,7 @@ public class StampPhotoFingerprints {
 
     private int stamp(java.util.List<cd.gouv.finances.signalements.report.entity.ReportPhoto> photos) {
         for (var photo : photos) {
-            photo.stamp(PhotoFingerprint.of(photo.getContent()));
+            photo.stamp(Sha256.hex(photo.getContent()));
         }
         if (!photos.isEmpty()) {
             reportPhotoRepository.saveAll(photos);

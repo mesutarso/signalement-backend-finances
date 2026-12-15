@@ -8,7 +8,6 @@ import cd.gouv.finances.signalements.report.dto.PhotoRequestResponse;
 import cd.gouv.finances.signalements.report.dto.SupervisionReviewResponse;
 import cd.gouv.finances.signalements.report.entity.SupervisionReview;
 import cd.gouv.finances.signalements.report.dto.PhotoResponse;
-import cd.gouv.finances.signalements.report.dto.ReportPageResponse;
 import cd.gouv.finances.signalements.report.dto.ReportResponse;
 import cd.gouv.finances.signalements.report.dto.ReportSummaryResponse;
 import cd.gouv.finances.signalements.report.entity.Report;
@@ -16,7 +15,6 @@ import cd.gouv.finances.signalements.report.entity.ReportImport;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.data.domain.Page;
 
 public final class ReportMapper {
 
@@ -37,14 +35,6 @@ public final class ReportMapper {
                 includeReporter ? report.getReporterEmail() : null,
                 includeReporter ? report.getReporterPhone() : null,
                 report.getValidationState(), report.getScreeningReason());
-    }
-
-    public static ReportPageResponse toPage(Page<Report> page, boolean includeReporter, Map<UUID, String> assigneeNames) {
-        return new ReportPageResponse(
-                page.getContent().stream().map(report -> toSummary(report, includeReporter, assigneeNames)).toList(),
-                page.getNumber(),
-                page.getSize(),
-                page.getTotalElements());
     }
 
     public static ReportResponse toResponse(

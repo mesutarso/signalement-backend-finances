@@ -1,9 +1,7 @@
 package cd.gouv.finances.signalements.report.validation;
 
+import cd.gouv.finances.signalements.Sha256;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.util.UUID;
@@ -84,8 +82,6 @@ public class FixedRewards {
                 from app.report_assessment a where report_id = ?
                 """, String.class, reportId);
         if (material == null) material = reportId.toString();
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(material.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        return Sha256.hex(material.getBytes(StandardCharsets.UTF_8));
     }
 }

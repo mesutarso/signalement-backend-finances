@@ -1,9 +1,7 @@
 package cd.gouv.finances.signalements.report.letter;
 
+import cd.gouv.finances.signalements.Sha256;
 import cd.gouv.finances.signalements.report.ReportRejected;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 
 public final class LetterResponseDocument {
 
@@ -22,7 +20,7 @@ public final class LetterResponseDocument {
         if (content.length > MAX_SIZE) {
             throw new ReportRejected("response-size", 400);
         }
-        return new Accepted(type(content), fingerprint(content));
+        return new Accepted(type(content), Sha256.hex(content));
     }
 
     private static String type(byte[] content) {
@@ -53,11 +51,4 @@ public final class LetterResponseDocument {
         return true;
     }
 
-    private static String fingerprint(byte[] content) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-    }
 }

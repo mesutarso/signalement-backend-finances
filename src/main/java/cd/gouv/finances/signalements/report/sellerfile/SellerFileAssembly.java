@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.report.sellerfile;
 
+import cd.gouv.finances.signalements.report.ReportText;
 import cd.gouv.finances.signalements.report.dto.SellerFileReportResponse;
 import cd.gouv.finances.signalements.report.dto.SellerFileResponse;
 import java.time.Instant;
@@ -48,18 +49,18 @@ public final class SellerFileAssembly {
         return sources.stream()
                 .filter(source -> key(source.taxId()) == null)
                 .sorted((left, right) -> right.qualifiedAt().compareTo(left.qualifiedAt()))
-                .map(source -> new SellerFileResponse(null, blankToNull(source.sellerName()), false, source.qualifiedAt(), List.of(report(source))))
+                .map(source -> new SellerFileResponse(null, ReportText.trimToNull(source.sellerName()), false, source.qualifiedAt(), List.of(report(source))))
                 .toList();
     }
 
     private static SellerFileResponse identifiedFile(List<Source> sources) {
         var ordered = sources.stream().sorted((left, right) -> right.qualifiedAt().compareTo(left.qualifiedAt())).toList();
-        var names = ordered.stream().map(Source::sellerName).map(SellerFileAssembly::blankToNull).filter(name -> name != null).map(name -> name.toLowerCase(Locale.ROOT)).distinct().toList();
+        var names = ordered.stream().map(Source::sellerName).map(ReportText::trimToNull).filter(name -> name != null).map(name -> name.toLowerCase(Locale.ROOT)).distinct().toList();
         var displayed = names.size() == 1
-                ? ordered.stream().map(Source::sellerName).map(SellerFileAssembly::blankToNull).filter(name -> name != null).findFirst().orElse(null)
+                ? ordered.stream().map(Source::sellerName).map(ReportText::trimToNull).filter(name -> name != null).findFirst().orElse(null)
                 : null;
         return new SellerFileResponse(
-                blankToNull(ordered.getFirst().taxId()),
+                ReportText.trimToNull(ordered.getFirst().taxId()),
                 displayed,
                 names.size() > 1,
                 ordered.getFirst().qualifiedAt(),
@@ -75,21 +76,14 @@ public final class SellerFileAssembly {
                 source.decision(),
                 source.finding(),
                 source.proof(),
-                blankToNull(source.sellerName()),
+                ReportText.trimToNull(source.sellerName()),
                 source.justification(),
                 source.qualifiedAt());
     }
 
     private static String key(String taxId) {
-        var trimmed = blankToNull(taxId);
+        var trimmed = ReportText.trimToNull(taxId);
         return trimmed == null ? null : trimmed.toLowerCase(Locale.ROOT);
     }
 
-    private static String blankToNull(String value) {
-        if (value == null) {
-            return null;
-        }
-        var trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
-    }
 }

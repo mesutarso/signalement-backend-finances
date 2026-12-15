@@ -16,7 +16,6 @@ public class Prime {
     public static final String PROPOSED = "proposed";
     public static final String APPROVED = "approved";
     public static final String RETURNED = "returned";
-    public static final String WITHDRAWN = "withdrawn";
 
     @Id
     private UUID id;
@@ -79,19 +78,6 @@ public class Prime {
         this.actorId = actorId;
         this.recordedAt = recordedAt;
         this.updatedAt = recordedAt;
-    }
-
-    public void propose(String phone, UUID actorId, Instant updatedAt) {
-        this.phone = phone;
-        this.status = PROPOSED;
-        this.actorId = actorId;
-        this.updatedAt = updatedAt;
-    }
-
-    public void withdraw(UUID actorId, Instant updatedAt) {
-        this.status = WITHDRAWN;
-        this.actorId = actorId;
-        this.updatedAt = updatedAt;
     }
 
     public void approve(UUID actorId, Instant updatedAt) {

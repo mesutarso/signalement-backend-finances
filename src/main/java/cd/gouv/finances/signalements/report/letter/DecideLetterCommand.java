@@ -1,5 +1,7 @@
 package cd.gouv.finances.signalements.report.letter;
 
+import static cd.gouv.finances.signalements.report.ReportText.trimToNull;
+
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.entity.Letter;
 import cd.gouv.finances.signalements.report.repository.LetterRepository;
@@ -34,18 +36,11 @@ public class DecideLetterCommand {
         if (Letter.RETURNED.equals(result) && trimmedReason.isEmpty()) {
             throw new ReportRejected("letter-reason", 400);
         }
-        var keptRecipient = Letter.VALIDATED.equals(result) ? blankToNull(recipient) : null;
+        var keptRecipient = Letter.VALIDATED.equals(result) ? trimToNull(recipient) : null;
         var keptReason = Letter.RETURNED.equals(result) ? trimmedReason : null;
         letter.decide(result, keptRecipient, keptReason, actorId, clock.instant());
         letterRepository.save(letter);
         return true;
     }
 
-    private static String blankToNull(String value) {
-        if (value == null) {
-            return null;
-        }
-        var trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
-    }
 }

@@ -15,7 +15,6 @@ public class PhotoRequest {
 
     public static final String OPEN = "open";
     public static final String LINKED = "linked";
-    public static final String READING = "reading";
     public static final String REVIEW = "review";
     public static final String WAITING = "waiting";
 

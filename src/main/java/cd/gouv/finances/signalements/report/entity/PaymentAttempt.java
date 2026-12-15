@@ -6,16 +6,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
-import lombok.Getter;
 
 @Entity
 @Table(name = "payment_attempt")
-@Getter
 public class PaymentAttempt {
-
-    public static final String PAID = "paid";
-    public static final String FAILED = "failed";
-    public static final String UNKNOWN = "unknown";
 
     @Id
     private UUID id;
@@ -47,15 +41,4 @@ public class PaymentAttempt {
     protected PaymentAttempt() {
     }
 
-    public PaymentAttempt(UUID id, UUID statementId, UUID lineId, String operator, String result, String referenceCode, String reason, UUID actorId, Instant recordedAt) {
-        this.id = id;
-        this.statementId = statementId;
-        this.lineId = lineId;
-        this.operator = operator;
-        this.result = result;
-        this.referenceCode = referenceCode;
-        this.reason = reason;
-        this.actorId = actorId;
-        this.recordedAt = recordedAt;
-    }
 }

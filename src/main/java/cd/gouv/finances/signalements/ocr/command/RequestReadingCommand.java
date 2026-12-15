@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.ocr.command;
 
+import cd.gouv.finances.signalements.Sha256;
 import cd.gouv.finances.signalements.ocr.DocumentRejected;
 import cd.gouv.finances.signalements.ocr.EngineUnavailable;
 import cd.gouv.finances.signalements.ocr.ExtractedArticle;
@@ -8,9 +9,6 @@ import cd.gouv.finances.signalements.ocr.ReadingStatus;
 import cd.gouv.finances.signalements.ocr.dto.ReadingResponse;
 import cd.gouv.finances.signalements.ocr.port.DocumentReader;
 import cd.gouv.finances.signalements.ocr.port.ReadingStore;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -48,7 +46,7 @@ public class RequestReadingCommand {
     }
 
     private ReadingResponse read(String documentReference, byte[] content, String mediaType, boolean refresh) {
-        var fingerprint = fingerprint(content);
+        var fingerprint = Sha256.hex(content);
         if (!refresh) {
             var alreadyRead = readingStore.alreadyRead(documentReference, fingerprint, documentReader.cacheModel());
             if (alreadyRead.isPresent()) {
@@ -99,12 +97,4 @@ public class RequestReadingCommand {
         }
     }
 
-    private static String fingerprint(byte[] content) {
-        try {
-            var digest = MessageDigest.getInstance("SHA-256").digest(content);
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-    }
 }

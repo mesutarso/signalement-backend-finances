@@ -31,5 +31,4 @@ public interface ReportRepository extends JpaRepository<Report, UUID>, JpaSpecif
     @EntityGraph(attributePaths = "assessment")
     Page<Report> findAll(org.springframework.data.jpa.domain.Specification<Report> specification, Pageable pageable);
 
-    Page<Report> findAllByOrderByReportedAtDescReferenceCodeAsc(Pageable pageable);
 }

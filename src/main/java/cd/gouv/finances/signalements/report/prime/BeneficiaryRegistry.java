@@ -1,14 +1,12 @@
 package cd.gouv.finances.signalements.report.prime;
 
+import cd.gouv.finances.signalements.Sha256;
 import cd.gouv.finances.signalements.report.ReportReference;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.entity.Prime;
 import cd.gouv.finances.signalements.report.rule.ActiveRule;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
-import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -54,7 +52,7 @@ public class BeneficiaryRegistry {
         }
         lock();
         var declarant = declarant(reference);
-        var identity = fingerprint(kept);
+        var identity = Sha256.hex(kept.getBytes(StandardCharsets.UTF_8));
         var existing = key(declarant);
         if (existing != null) {
             if (!existing.equals(identity)) throw new ReportRejected("beneficiary-locked", 409);
@@ -101,11 +99,4 @@ public class BeneficiaryRegistry {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    private static String fingerprint(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-    }
 }

@@ -105,13 +105,6 @@ public class AssessmentEvidence {
                         && hasCompleteNormalization(reading.fields()));
     }
 
-    public boolean taxIdMissingAfterReading(UUID reportId, UUID selectedPhotoId) {
-        var ids = selectedPhotoId == null ? photos(reportId).stream().map(Photo::id).toList() : List.of(selectedPhotoId);
-        return !ids.isEmpty() && ids.stream().map(this::latest).allMatch(r -> r != null
-                && "READ".equals(r.status()) && ("READABLE".equals(r.quality()) || "PARTIAL".equals(r.quality()))
-                && blank(r.fields().get("sellerTaxId")));
-    }
-
     private static boolean blank(String value) { return value == null || value.isBlank(); }
 
     public String duplicateStatus(UUID reportId) {

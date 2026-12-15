@@ -9,5 +9,4 @@ public interface PrimeRepository extends JpaRepository<Prime, UUID> {
 
     List<Prime> findByDeclarantId(String declarantId);
 
-    List<Prime> findByDeclarantIdAndRuleVersion(String declarantId, String ruleVersion);
 }

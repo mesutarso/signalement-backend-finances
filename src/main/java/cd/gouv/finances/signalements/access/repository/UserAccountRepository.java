@@ -9,8 +9,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import java.util.UUID;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface UserAccountRepository extends JpaRepository<UserAccount, UUID>, JpaSpecificationExecutor<UserAccount> {
@@ -27,5 +25,4 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, UUID>,
 
     List<UserAccount> findByRoleAndEnabledOrderByUsernameAsc(Role role, boolean enabled);
 
-    Page<UserAccount> findAllByOrderByUsernameAsc(Pageable pageable);
 }

@@ -1,6 +1,6 @@
 package cd.gouv.finances.signalements.report.command;
 
-import cd.gouv.finances.signalements.report.duplicate.PhotoFingerprint;
+import cd.gouv.finances.signalements.Sha256;
 import cd.gouv.finances.signalements.report.duplicate.AutomaticDuplicates;
 import cd.gouv.finances.signalements.report.entity.Report;
 import cd.gouv.finances.signalements.report.entity.ReportPhoto;
@@ -86,7 +86,7 @@ public class StoreReport {
     }
 
     private static ReportPhoto stamp(ReportPhoto photo) {
-        photo.stamp(PhotoFingerprint.of(photo.getContent()));
+        photo.stamp(Sha256.hex(photo.getContent()));
         return photo;
     }
 

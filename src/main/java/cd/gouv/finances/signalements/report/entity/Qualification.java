@@ -16,7 +16,6 @@ import lombok.Getter;
 public class Qualification {
 
     public static final String CONFIRM = "confirm";
-    public static final String REJECT = "reject";
 
     @Id
     private UUID id;
