@@ -94,7 +94,7 @@ public class ReadRewardsQuery {
                              join app.payment_attempt a on a.line_id = paid_line.id
                              where paid_line.prime_id = p.id and a.result = 'paid' and a.reference_code not like 'SIM-%%'
                          ) then 'paid'
-                         when t.state in ('submitting', 'pending', 'unknown') then t.state
+                         when t.state in ('queued', 'submitting', 'pending', 'unknown') then t.state
                          when t.state = 'paid' then 'test-paid'
                          when s.exceptional then 'exceptional'
                          when s.status is distinct from 'authorized' then 'awaiting-authorization'

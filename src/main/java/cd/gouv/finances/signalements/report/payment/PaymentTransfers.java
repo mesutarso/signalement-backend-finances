@@ -34,7 +34,7 @@ public class PaymentTransfers {
             BigDecimal amount, String state, String code, String transactionId, UUID actorId, Instant startedAt, Instant updatedAt) {
         @Override public String toString() { return "Transfer[id=" + id + ", state=" + state + "]"; }
     }
-    public record Claim(Transfer transfer, boolean submit) { }
+    public record Claim(Transfer transfer, boolean created) { }
     public record Check(Transfer transfer, UUID lease) { }
     public record RewardOrder(UUID lineId, UUID previousTransferId, String environment, String operator) { }
 
@@ -97,30 +97,39 @@ public class PaymentTransfers {
     }
 
     private Claim reserve(UUID statement, UUID line, String operator, UUID request, UUID actor, boolean exceptional) {
-        var candidates = jdbc.query("""
-                select l.prime_id, l.amount, l.phone, l.released, s.status, s.authorized_by, p.declarant_id,
-                       p.phone = l.phone and n.phone = l.phone and n.state = 'ready' as same_beneficiary, s.exceptional, p.report_id, l.amount = p.amount as same_amount
-                from app.payment_statement_line l join app.payment_statement s on s.id = l.statement_id
-                join app.prime p on p.id = l.prime_id left join app.payout_number n on n.declarant_id = p.declarant_id
-                where l.id = ? and s.id = ?
-                """, (r,n) -> new Line(r.getObject(1, UUID.class), r.getBigDecimal(2), r.getString(3), r.getBoolean(4),
-                        r.getString(5), r.getObject(6, UUID.class), r.getString(7), r.getBoolean(8), r.getBoolean(9), r.getObject(10, UUID.class), r.getBoolean(11)), line, statement);
-        if (candidates.isEmpty() || candidates.getFirst().released()) throw new ReportRejected("payment-line", 404);
-        var source = candidates.getFirst();
-        if (!"authorized".equals(source.status())) throw new ReportRejected("payment-state", 409);
+        var source = source(statement, line);
         if (source.exceptional() != exceptional) throw new ReportRejected("exception-payment-route", 409);
-        if (!exceptional && actor.equals(source.authorizedBy())) throw new ReportRejected("payment-separation", 409);
-        if (exceptional) requireExceptionalEligibility(source);
-        rewards.requirePrime(source.prime());
-        if (!source.sameBeneficiary() || primeGuard.suspended(source.declarant())) throw new ReportRejected("payment-beneficiary", 409);
-        if (primeGuard.paid(source.prime())) throw new ReportRejected("payment-paid", 409);
+        requireEligible(source, actor, null);
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select 1 from app.payment_transfer where line_id = ? and environment = ? and state <> 'failed')
                 """, Boolean.class, line, environment()))) throw new ReportRejected("payment-transfer-busy", 409);
         return insert(line, source.amount(), source.phone(), operator, request, actor);
     }
 
-    private void requireExceptionalEligibility(Line source) {
+    private Line source(UUID statement, UUID line) {
+        var candidates = jdbc.query("""
+                select l.prime_id, l.amount, l.phone, l.released, s.status, s.authorized_by, p.declarant_id,
+                       p.phone = l.phone and n.phone = l.phone and n.state = 'ready' as same_beneficiary, s.exceptional, p.report_id, l.amount = p.amount as same_amount
+                from app.payment_statement_line l join app.payment_statement s on s.id = l.statement_id
+                join app.prime p on p.id = l.prime_id left join app.payout_number n on n.declarant_id = p.declarant_id
+                where l.id = ? and (?::uuid is null or s.id = ?)
+                """, (r,n) -> new Line(r.getObject(1, UUID.class), r.getBigDecimal(2), r.getString(3), r.getBoolean(4),
+                        r.getString(5), r.getObject(6, UUID.class), r.getString(7), r.getBoolean(8), r.getBoolean(9), r.getObject(10, UUID.class), r.getBoolean(11)), line, statement, statement);
+        if (candidates.isEmpty() || candidates.getFirst().released()) throw new ReportRejected("payment-line", 404);
+        return candidates.getFirst();
+    }
+
+    private void requireEligible(Line source, UUID actor, UUID currentTransfer) {
+        if (!"authorized".equals(source.status())) throw new ReportRejected("payment-state", 409);
+        if (!source.exceptional() && actor.equals(source.authorizedBy())) throw new ReportRejected("payment-separation", 409);
+        if (source.exceptional()) requireExceptionalEligibility(source, currentTransfer);
+        rewards.requirePrime(source.prime());
+        if (!source.sameAmount()) throw new ReportRejected("payment-amount", 409);
+        if (!source.sameBeneficiary() || primeGuard.suspended(source.declarant())) throw new ReportRejected("payment-beneficiary", 409);
+        if (primeGuard.paid(source.prime())) throw new ReportRejected("payment-paid", 409);
+    }
+
+    private void requireExceptionalEligibility(Line source, UUID currentTransfer) {
         var blocked = jdbc.queryForObject("""
                 select exists(select 1 from app.duplicate_alert d
                     where (d.report_id = ? or d.other_report_id = ?)
@@ -132,9 +141,10 @@ public class PaymentTransfers {
                         where p.declarant_id = ? and p.status <> 'withdrawn'
                           and nullif(btrim(r.reporter_phone), '') is not null and btrim(r.reporter_phone) <> ?)
                     or exists(select 1 from app.payment_transfer t join app.payment_statement_line l on l.id = t.line_id
-                        where l.prime_id = ? and t.environment = 'production' and t.state <> 'failed')
+                        where l.prime_id = ? and t.environment = 'production' and t.state <> 'failed'
+                          and (?::uuid is null or t.id <> ?))
                 """, Boolean.class, source.report(), source.report(), source.report(), source.report(), source.report(), source.declarant(),
-                source.declarant(), source.phone(), source.prime());
+                source.declarant(), source.phone(), source.prime(), currentTransfer, currentTransfer);
         if (!source.sameAmount() || Boolean.TRUE.equals(blocked)) throw new ReportRejected("exception-stale", 409);
     }
 
@@ -194,10 +204,48 @@ public class PaymentTransfers {
         var id = UUID.randomUUID();
         var reference = "FC" + UUID.randomUUID().toString().replace("-", "").substring(0,18);
         jdbc.update("""
-                insert into app.payment_transfer (id, request_id, line_id, environment, reference, provider, wallet, amount, state, code, actor_id)
-                values (?, ?, ?, ?, ?, ?, ?, ?, 'submitting', 'submitting', ?)
+                insert into app.payment_transfer
+                    (id, request_id, line_id, environment, reference, provider, wallet, amount, state, code, actor_id, next_check_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'queued', ?, current_timestamp)
                 """, id, request, line, environment(), reference, provider, wallet, amount, actor);
         return new Claim(read(id), true);
+    }
+
+    public List<UUID> sendDue() {
+        if (!properties.configured()) return List.of();
+        return jdbc.queryForList("""
+                select id from app.payment_transfer where environment = ? and state = 'queued'
+                    and next_check_at <= current_timestamp
+                order by next_check_at, started_at, id limit 4
+                """, UUID.class, environment());
+    }
+
+    @Transactional
+    public Transfer claimSend(UUID id) {
+        if (!properties.configured()) return null;
+        beneficiaries.lock();
+        var current = read(id);
+        requireEnvironment(current);
+        if (!"queued".equals(current.state())) return null;
+        if (current.lineId() != null) {
+            try {
+                var source = source(null, current.lineId());
+                requireEligible(source, current.actorId(), current.id());
+                if (source.amount().compareTo(current.amount()) != 0
+                        || !current.wallet().equals(ArakaProperties.wallet(source.phone()))) {
+                    throw new ReportRejected("payment-beneficiary", 409);
+                }
+            } catch (ReportRejected rejection) {
+                apply(current, ArakaResult.failed(rejection.code()));
+                return null;
+            }
+        }
+        var claimed = jdbc.update("""
+                update app.payment_transfer set state = 'submitting', code = 'submitting',
+                    updated_at = current_timestamp, next_check_at = current_timestamp + interval '90 seconds'
+                where id = ? and state = 'queued' and next_check_at <= current_timestamp
+                """, id);
+        return claimed == 1 ? read(id) : null;
     }
 
     @Transactional
@@ -213,13 +261,13 @@ public class PaymentTransfers {
         beneficiaries.lock();
         var current = read(id);
         requireEnvironment(current);
-        if (List.of("paid", "failed").contains(current.state())) return new Check(current, null);
+        if (!List.of("submitting", "pending", "unknown").contains(current.state())) return new Check(current, null);
         var lease = UUID.randomUUID();
         var claimed = jdbc.update("""
                 update app.payment_transfer set lease_id = ?, lease_until = current_timestamp + interval '60 seconds',
                     check_count = check_count + 1, next_check_at = current_timestamp + interval '5 minutes'
                 where id = ? and (lease_until is null or lease_until < current_timestamp)
-                  and (state <> 'submitting' or started_at < current_timestamp - interval '90 seconds')
+                  and (state <> 'submitting' or updated_at <= current_timestamp - interval '90 seconds')
                 """, lease, id);
         return new Check(current, claimed == 1 ? lease : null);
     }
@@ -229,19 +277,23 @@ public class PaymentTransfers {
         beneficiaries.lock();
         var owners = jdbc.queryForList("select lease_id from app.payment_transfer where id = ?", UUID.class, check.transfer().id());
         var current = read(check.transfer().id());
-        if (check.lease() != null && check.lease().equals(owners.getFirst()) && !List.of("paid", "failed").contains(current.state())) {
-            apply(current, result);
+        if (check.lease() != null && check.lease().equals(owners.getFirst())) {
+            if (List.of("submitting", "pending", "unknown").contains(current.state())) apply(current, result);
             jdbc.update("update app.payment_transfer set lease_id = null, lease_until = null where id = ?", current.id());
         }
         return read(current.id());
     }
 
     private void apply(Transfer current, ArakaResult result) {
+        var outcome = confirm(current, result);
         jdbc.update("""
                 update app.payment_transfer set state = ?, code = ?, transaction_id = coalesce(?, transaction_id),
-                    updated_at = current_timestamp, next_check_at = current_timestamp + interval '30 seconds' where id = ?
-                """, result.state(), result.code(), result.transactionId(), current.id());
-        if ("production".equals(current.environment()) && "paid".equals(result.state())) {
+                    proof_confirmed_at = case when ? then current_timestamp end, updated_at = current_timestamp,
+                    next_check_at = current_timestamp + case when ? then interval '1 minute' else interval '30 seconds' end
+                where id = ?
+                """, outcome.state(), outcome.code(), outcome.transactionId(), outcome.proofVerified(),
+                "queued".equals(outcome.state()), current.id());
+        if ("production".equals(current.environment()) && "paid".equals(outcome.state())) {
             jdbc.update("""
                     insert into app.payment_attempt (id, statement_id, line_id, operator, result, reference_code, actor_id, recorded_at)
                     select ?, l.statement_id, l.id, ?, 'paid', ?, ?, current_timestamp from app.payment_statement_line l where l.id = ?
@@ -249,6 +301,24 @@ public class PaymentTransfers {
                     """, current.id(), "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
                     current.reference(), current.actorId(), current.lineId());
         }
+    }
+
+    private ArakaResult confirm(Transfer transfer, ArakaResult result) {
+        if (!"paid".equals(result.state())) {
+            // A later negative status does not clear a conflicting or incomplete report of success.
+            if (List.of("proof-mismatch", "proof-incomplete", "provider-transaction-reused").contains(transfer.code())) {
+                return ArakaResult.unknown(transfer.code());
+            }
+            return result;
+        }
+        if (result.transactionId() == null || "production".equals(transfer.environment()) && !result.proofVerified()) {
+            return new ArakaResult("unknown", "proof-incomplete", result.transactionId(), false);
+        }
+        var alreadyUsed = jdbc.queryForObject("""
+                select exists(select 1 from app.payment_transfer
+                    where environment = ? and transaction_id = ? and state = 'paid' and id <> ?)
+                """, Boolean.class, transfer.environment(), result.transactionId(), transfer.id());
+        return Boolean.TRUE.equals(alreadyUsed) ? ArakaResult.unknown("provider-transaction-reused") : result;
     }
 
     public Transfer read(UUID id) {
@@ -262,6 +332,7 @@ public class PaymentTransfers {
     }
     public List<Transfer> recent() { return jdbc.query("select * from app.payment_transfer order by started_at desc, id limit 30", PaymentTransfers::map); }
     public List<UUID> due() {
+        if (!properties.configured()) return List.of();
         return jdbc.queryForList("""
                 select id from app.payment_transfer where environment = ? and state in ('pending', 'unknown', 'submitting')
                   and next_check_at <= current_timestamp and check_count < 48

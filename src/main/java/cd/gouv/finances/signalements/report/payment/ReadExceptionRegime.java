@@ -34,10 +34,10 @@ public class ReadExceptionRegime {
                             where pl.prime_id = p.id and pa.result = 'paid' and pa.reference_code not like 'SIM-%%') then 'paid'
                         when exists (select 1 from app.payment_statement_line pl join app.payment_transfer pt on pt.line_id = pl.id
                             where pl.prime_id = p.id and pt.environment = 'production'
-                              and pt.state in ('submitting', 'pending', 'unknown', 'paid')) then
-                            case when t.state in ('submitting', 'pending', 'unknown', 'paid') then t.state else 'pending' end
+                              and pt.state in ('queued', 'submitting', 'pending', 'unknown', 'paid')) then
+                            case when t.state in ('queued', 'submitting', 'pending', 'unknown', 'paid') then t.state else 'pending' end
                         when queued.state = 'queued' then 'queued'
-                        when t.state in ('submitting', 'pending', 'unknown') then t.state
+                        when t.state in ('queued', 'submitting', 'pending', 'unknown') then t.state
                         when t.state = 'paid' then 'test-paid'
                     end as active_payment,
                     case

@@ -52,7 +52,7 @@ public class ReadPaymentJournal {
         if (status != null && !STATES.contains(status)) throw new ReportRejected("validation", 400);
         var counts = jdbc.queryForObject(SOURCE + """
                 select count(*) filter (where state='paid') as paid, count(*) filter (where state='failed') as failed,
-                    count(*) filter (where state in ('pending','submitting')) as pending,
+                    count(*) filter (where state in ('queued','pending','submitting')) as pending,
                     count(*) filter (where state='unknown') as unknown
                 from attempts where attempt_number=1
                 """, (row, index) -> new Counts(row.getLong("paid"), row.getLong("failed"), row.getLong("pending"),
@@ -67,7 +67,7 @@ public class ReadPaymentJournal {
         var page = (int) Math.max(0, Math.min(requestedPage, Math.max(0, total - 1) / SIZE));
         var entries = jdbc.query(SOURCE + """
                 select * from attempts where attempt_number=1
-                    and (? = '' or case when state='submitting' then 'pending' else state end = ?)
+                    and (? = '' or case when state in ('queued','submitting') then 'pending' else state end = ?)
                 order by started_at desc, id desc limit ? offset ?
                 """, ReadPaymentJournal::entry, environment, status == null ? "" : status, status, SIZE, (long) page * SIZE);
         return new Journal(environment, environment(null), properties.configured(), counts, new Page<>(entries, page, SIZE, total));

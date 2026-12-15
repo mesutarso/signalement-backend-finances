@@ -35,21 +35,49 @@ class PaymentTransfersMigrationTest {
         Flyway.configure().dataSource(url,user,password).target("45").load().migrate();
         var report=UUID.randomUUID();var prime=UUID.randomUUID();var statement=UUID.randomUUID();var line=UUID.randomUUID();var actor=UUID.randomUUID();
         seed(jdbc,report,prime,statement,line,actor);
+        Flyway.configure().dataSource(url,user,password).target("53").load().migrate();
+        var legacy = UUID.randomUUID();
+        jdbc.update("""
+                insert into app.payment_transfer
+                    (id, request_id, environment, reference, provider, wallet, amount, state, code, actor_id, started_at, updated_at)
+                values (?, ?, 'sandbox', 'FCLEGACY', 'MPESA', '+243810000001', 5000, 'submitting', 'submitting', ?,
+                        now() - interval '5 minutes', now() - interval '5 minutes')
+                """, legacy, UUID.randomUUID(), actor);
         var migration=Flyway.configure().dataSource(url,user,password).load();migration.migrate();migration.validate();
         assertThat(jdbc.queryForObject("select count(*) from app.payment_attempt where reference_code like 'SIM-%'",Integer.class)).isEqualTo(1);
         assertThat(new PrimeGuard(jdbc).paid(prime)).isFalse();
         var registry=new BeneficiaryRegistry(jdbc,null,null,Clock.systemUTC());
         var sandbox=store(jdbc,registry,new ArakaProperties(URI.create("https://"+ArakaProperties.SANDBOX_HOST),"fixture","fixture",null,false));
+        assertThat(sandbox.read(legacy).state()).isEqualTo("submitting");
+        assertThat(sandbox.claimSend(legacy)).isNull();
+        assertThat(sandbox.claimCheck(legacy).lease()).isNotNull();
         var request=UUID.randomUUID();
         try(var pool=Executors.newFixedThreadPool(2)) {
             var results=pool.<PaymentTransfers.Claim>invokeAll(List.of(
                     ()->sandbox.reserveTest("0810000001","mpesa",request,actor),
                     ()->sandbox.reserveTest("+243810000001","mpesa",request,actor)));
-            assertThat(results.stream().map(f->{try{return f.get();}catch(Exception e){throw new RuntimeException(e);}}).filter(PaymentTransfers.Claim::submit)).hasSize(1);
+            assertThat(results.stream().map(f->{try{return f.get();}catch(Exception e){throw new RuntimeException(e);}}).filter(PaymentTransfers.Claim::created)).hasSize(1);
         }
         var test=sandbox.recent().getFirst();
         assertThat(test.reference()).hasSize(20);
+        assertThat(test.state()).isEqualTo("queued");
+        assertThat(sandbox.claimCheck(test.id()).lease()).isNull();
+        assertThat(sandbox.sendDue()).contains(test.id());
+        var resumed = store(jdbc, registry, new ArakaProperties(
+                URI.create("https://" + ArakaProperties.SANDBOX_HOST), "fixture", "fixture", null, false));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var sendClaims = pool.invokeAll(List.<java.util.concurrent.Callable<PaymentTransfers.Transfer>>of(
+                    () -> sandbox.claimSend(test.id()), () -> resumed.claimSend(test.id())));
+            assertThat(java.util.stream.Stream.of(sendClaims.get(0).get(), sendClaims.get(1).get())
+                    .filter(java.util.Objects::nonNull)).singleElement()
+                    .satisfies(transfer -> assertThat(transfer.reference()).isEqualTo(test.reference()));
+        }
         sandbox.submitted(test.id(),new ArakaResult("paid","approved","T-SANDBOX",false));
+        var duplicate = sandbox.reserveTest("0810000001", "mpesa", UUID.randomUUID(), actor).transfer();
+        assertThat(sandbox.claimSend(duplicate.id())).isNotNull();
+        var reused = sandbox.submitted(duplicate.id(), new ArakaResult("paid", "approved", "T-SANDBOX", false, true));
+        assertThat(reused.state()).isEqualTo("unknown");
+        assertThat(reused.code()).isEqualTo("provider-transaction-reused");
         assertThat(new PrimeGuard(jdbc).paid(prime)).isFalse();
         assertThat(jdbc.queryForObject("select count(*) from app.payment_attempt",Integer.class)).isEqualTo(1);
         assertThatThrownBy(()->sandbox.reserveTest("0827243119","mpesa",UUID.randomUUID(),actor)).isInstanceOf(ReportRejected.class);
@@ -78,9 +106,10 @@ class PaymentTransfersMigrationTest {
             var left = results.get(0).get();
             var right = results.get(1).get();
             assertThat(left.transfer().reference()).isEqualTo(right.transfer().reference());
-            assertThat(left.submit()).isNotEqualTo(right.submit());
-            first = left.submit() ? left : right;
+            assertThat(left.created()).isNotEqualTo(right.created());
+            first = left.created() ? left : right;
         }
+        assertThat(production.claimSend(first.transfer().id()).state()).isEqualTo("submitting");
         production.submitted(first.transfer().id(), ArakaResult.failed("declined"));
         assertThat(journal.read(null, "failed", 0).counts().failed()).isEqualTo(1);
         assertThat(journal.read(null, "failed", 0).entries().items()).singleElement()
@@ -88,7 +117,7 @@ class PaymentTransfersMigrationTest {
         var failed = rewards.execute(0, actor, true).items().getFirst().payment();
         assertThat(failed.state()).isEqualTo("failed");
         assertThat(failed.transferId()).isEqualTo(first.transfer().id());
-        assertThat(production.reserveReward(prime, firstOrder, actor).submit()).isFalse();
+        assertThat(production.reserveReward(prime, firstOrder, actor).created()).isFalse();
         assertThatThrownBy(() -> production.reserveReward(prime, new PaymentTransfers.RewardOrder(line, null, "production", "orange"), actor))
                 .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("payment-request-conflict"));
         assertThatThrownBy(() -> production.reserveReward(prime,
@@ -97,14 +126,20 @@ class PaymentTransfersMigrationTest {
 
         var retry = new PaymentTransfers.RewardOrder(line, failed.transferId(), "production", "mpesa");
         var claim = production.reserveFailed(first.transfer().id(), actor);
-        assertThat(claim.submit()).isTrue();
+        assertThat(claim.created()).isTrue();
         assertThat(claim.transfer().reference()).isNotEqualTo(first.transfer().reference());
         assertThatThrownBy(()->production.reserveLine(statement,line,"mpesa",UUID.randomUUID(),actor)).isInstanceOf(ReportRejected.class);
         assertThatThrownBy(()->PaymentHold.requireNoPending(jdbc,report)).isInstanceOf(ReportRejected.class);
+        assertThat(production.claimSend(claim.transfer().id())).isNotNull();
+        production.submitted(claim.transfer().id(), ArakaResult.deferred("busy"));
+        assertThat(production.read(claim.transfer().id()).state()).isEqualTo("queued");
+        assertThat(production.claimSend(claim.transfer().id())).isNull();
+        jdbc.update("update app.payment_transfer set next_check_at = now() where id = ?", claim.transfer().id());
+        assertThat(production.claimSend(claim.transfer().id()).reference()).isEqualTo(claim.transfer().reference());
         production.submitted(claim.transfer().id(),ArakaResult.unknown("network-uncertain"));
         assertThat(journal.read(null, "failed", 0).entries().total()).isZero();
         assertThat(journal.read(null, null, 0).counts().unknown()).isEqualTo(1);
-        assertThat(production.reserveFailed(first.transfer().id(), actor).submit()).isFalse();
+        assertThat(production.reserveFailed(first.transfer().id(), actor).created()).isFalse();
         assertThatThrownBy(() -> production.reserveFailed(claim.transfer().id(), actor))
                 .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("payment-retry-not-failed"));
         assertThat(production.reserveReward(prime, retry, actor).transfer().state()).isEqualTo("unknown");
@@ -119,8 +154,17 @@ class PaymentTransfersMigrationTest {
         var current=production.claimCheck(claim.transfer().id());
         production.checked(old,new ArakaResult("paid","approved","STALE",false));
         assertThat(production.read(claim.transfer().id()).state()).isEqualTo("unknown");
-        var approved=new ArakaResult("paid","approved","T-LIVE-FIXTURE",false);
-        production.checked(current,approved);production.checked(current,approved);
+        production.checked(current, new ArakaResult("paid", "approved", "T-LIVE-FIXTURE", false));
+        assertThat(production.read(claim.transfer().id()).code()).isEqualTo("proof-incomplete");
+        assertThat(new PrimeGuard(jdbc).paid(prime)).isFalse();
+        production.checked(production.claimCheck(claim.transfer().id()), ArakaResult.failed("declined"));
+        assertThat(production.read(claim.transfer().id()).code()).isEqualTo("proof-incomplete");
+        assertThat(production.sendDue()).doesNotContain(claim.transfer().id());
+        var approved=new ArakaResult("paid","approved","T-LIVE-FIXTURE",false,true);
+        var confirmation = production.claimCheck(claim.transfer().id());
+        production.checked(confirmation,approved);production.checked(confirmation,approved);
+        assertThat(jdbc.queryForObject("select proof_confirmed_at is not null from app.payment_transfer where id = ?",
+                Boolean.class, claim.transfer().id())).isTrue();
         assertThat(new PrimeGuard(jdbc).paid(prime)).isTrue();
         assertThat(journal.read(null, null, 0).counts().paid()).isEqualTo(1);
         assertThat(journal.history("production", prime)).extracting(ReadPaymentJournal.Entry::state)
@@ -130,7 +174,9 @@ class PaymentTransfersMigrationTest {
         PaymentHold.requireNoPending(jdbc,report);
 
         var interrupted=sandbox.reserveTest("0840000001","orange",UUID.randomUUID(),actor).transfer();
-        jdbc.update("update app.payment_transfer set started_at=now()-interval '2 minutes' where id=?",interrupted.id());
+        assertThat(sandbox.claimSend(interrupted.id())).isNotNull();
+        jdbc.update("update app.payment_transfer set updated_at=now()-interval '2 minutes' where id=?",interrupted.id());
+        assertThat(sandbox.sendDue()).doesNotContain(interrupted.id());
         var recovery=sandbox.claimCheck(interrupted.id());
         assertThat(recovery.lease()).isNotNull();
         sandbox.checked(recovery,new ArakaResult("failed","declined","T-DECLINED",false));

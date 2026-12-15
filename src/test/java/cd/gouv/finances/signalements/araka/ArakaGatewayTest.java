@@ -63,8 +63,8 @@ class ArakaGatewayTest {
                 .andExpect(header("Authorization","Bearer new"))
                 .andRespond(withSuccess("[{\"transactionReference\":\"FC1\",\"transactionId\":\"T1\",\"statusCode\":200,\"status\":\"APPROVED\"}]",MediaType.APPLICATION_JSON));
         var client=gateway(builder);
-        assertThat(client.send("FC1",BigDecimal.ONE,"+243810000001","MPESA").state()).isEqualTo("failed");
-        assertThat(client.lookup("FC1",null).state()).isEqualTo("paid");
+        assertThat(client.send("FC1",BigDecimal.ONE,"+243810000001","MPESA").state()).isEqualTo("unknown");
+        assertThat(client.lookup("FC1",null,BigDecimal.ONE,"+243810000001","MPESA").state()).isEqualTo("paid");
         server.verify();
     }
 
@@ -73,6 +73,33 @@ class ArakaGatewayTest {
         server.expect(requestTo(BASE+"/api/login")).andRespond(withSuccess("{\"token\":\"t\"}",MediaType.APPLICATION_JSON));
         server.expect(requestTo(BASE+"/api/Pay/sendmobilemoney")).andRespond(request->{throw new IOException("Synthetic timeout");});
         assertThat(gateway(builder).send("FC1",BigDecimal.ONE,"+243810000001","MPESA").state()).isEqualTo("unknown");
+        server.verify();
+    }
+
+    @Test void productionWaitsForMatchingProofAfterTheInitialAcknowledgement() {
+        var base = "https://fixture.invalid";
+        var production = new ArakaProperties(URI.create(base), "fixture", "fixture", ArakaProperties.Mode.PRODUCTION, true);
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(base + "/api/login"))
+                .andRespond(withSuccess("{\"token\":\"fixture-token\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(base + "/api/Pay/sendmobilemoney"))
+                .andRespond(withSuccess("""
+                        {"statusCode":200,"statusDescription":"SUCCESS","transactionId":"T1","originatingTransactionId":"FC1"}
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(base + "/api/Reporting/transactionstatusbyreference/FC1"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        [{"statusCode":200,"status":"SUCCESS","transactionId":"T1","originatingTransactionId":"FC1",
+                          "amount":5000,"currency":"CDF","destination":{"provider":"MPESA","walletID":"+243810000001"}}]
+                        """, MediaType.APPLICATION_JSON));
+        var client = new ArakaGateway(production, builder.build(), new ArakaConfiguration().arakaCircuitBreaker(),
+                new ObjectMapper(), Clock.systemUTC());
+        var amount = new BigDecimal("5000.00");
+        var acknowledgement = client.send("FC1", amount, "+243810000001", "MPESA");
+        assertThat(acknowledgement.code()).isEqualTo("proof-incomplete");
+        assertThat(client.lookup("FC1", acknowledgement.transactionId(), amount, "+243810000001", "MPESA"))
+                .isEqualTo(new ArakaResult("paid", "approved", "T1", false, true));
         server.verify();
     }
 
@@ -89,7 +116,7 @@ class ArakaGatewayTest {
         assertThat(circuit.getState()).isEqualTo(io.github.resilience4j.circuitbreaker.CircuitBreaker.State.OPEN);
         assertThat(client.send("FC6",BigDecimal.ONE,"+243810000001","MPESA").code()).isEqualTo("circuit-open");
         circuit.transitionToHalfOpenState();
-        assertThat(client.lookup("FC1",null).state()).isEqualTo("paid");
+        assertThat(client.lookup("FC1",null,BigDecimal.ONE,"+243810000001","MPESA").state()).isEqualTo("paid");
         assertThat(circuit.getState()).isEqualTo(io.github.resilience4j.circuitbreaker.CircuitBreaker.State.CLOSED);
         server.verify();
     }

@@ -89,7 +89,9 @@ class ExceptionalPaymentBatchesTest {
         assertThat(transfers.exceptionDue()).isEmpty();
         var sent = claims.getFirst().transfer();
         assertThat(sent.lineId()).isEqualTo(line);
-        transfers.submitted(sent.id(), new ArakaResult("paid", "approved", "FIXTURE", false));
+        assertThat(sent.state()).isEqualTo("queued");
+        assertThat(transfers.claimSend(sent.id()).state()).isEqualTo("submitting");
+        transfers.submitted(sent.id(), new ArakaResult("paid", "approved", "FIXTURE", false, true));
 
         assertThat(reports.page(period, 0).items()).extracting(ReadExceptionRegime.Report::paymentState).containsExactly("unvalidated", "paid");
         assertThat(batches.authorize(request, actor).count()).isEqualTo(2);

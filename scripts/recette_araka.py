@@ -68,7 +68,16 @@ def main():
         recipe.until(lambda:requests.get(recipe.BASE+'/actuator/health',timeout=2).status_code==200)
         return process
     try:
+        env['APP_PAYMENTS_ARAKA_SEND_DELAY']='200'
+        env['APP_PAYMENTS_ARAKA_RECONCILE_DELAY']='1000'
         backend=start();admin=recipe.login('validation-admin',cfg['adminPassword'])
+
+        def after_send(transfer):
+            def observed():
+                orders=recipe.call(admin,'GET','/api/payment-transfers')['transfers']
+                return next((order for order in orders if order['id']==transfer['id']
+                             and order['state'] not in ('queued','submitting')),None)
+            return recipe.until(observed)
         clients={}
         for role in ['AGENT','SUPERVISOR','AUDITOR','CELLULE','CABINET','PAYMASTER']:
             recipe.call(admin,'POST','/api/accounts',dict(username='araka-'+role.lower(),password=cfg['adminPassword'],role=role),201)
@@ -78,14 +87,15 @@ def main():
         recipe.check('Only administrators can start sandbox tests; agents cannot read financial transfers',len(CALLS)==0)
         request=str(uuid.uuid4());payload=dict(requestId=request,phone='0810000001',operator='mpesa',amount=1,result='failed',environment='production')
         t=recipe.call(admin,'POST','/api/payment-transfers/tests',payload)
-        assert t['state']=='paid' and t['environment']=='sandbox' and float(t['amount'])==5000
+        assert t['state']=='queued' and t['environment']=='sandbox' and float(t['amount'])==5000
+        assert after_send(t)['state']=='paid'
         assert recipe.call(admin,'POST','/api/payment-transfers/tests',payload)['id']==t['id']
         recipe.check('Client-supplied results, amounts and environments cannot override the server order',len(CALLS)==1)
         recipe.check('A replayed request ID does not send money again',len(CALLS)==1)
         for operator,prefix in [('mpesa','81'),('orange','84'),('airtel','97'),('afrimoney','90')]:
             for n in range(1,5):
                 t=recipe.call(admin,'POST','/api/payment-transfers/tests',dict(requestId=str(uuid.uuid4()),phone=f'+243{prefix}000000{n}',operator=operator))
-                assert t['state']==('paid' if n<=2 else 'failed')
+                assert after_send(t)['state']==('paid' if n<=2 else 'failed')
         recipe.check('All sixteen documented provider success/failure cases map to final states',len(CALLS)==17)
         for phone,operator in [('0827243119','mpesa'),('0840000001','mpesa'),('0810000005','mpesa')]:
             recipe.call(admin,'POST','/api/payment-transfers/tests',dict(requestId=str(uuid.uuid4()),phone=phone,operator=operator),400)
@@ -93,16 +103,18 @@ def main():
         concurrent=dict(requestId=str(uuid.uuid4()),phone='0810000002',operator='mpesa')
         sessions=[recipe.login('validation-admin',cfg['adminPassword']) for _ in range(2)]
         with ThreadPoolExecutor(2) as pool:rows=list(pool.map(lambda client:recipe.call(client,'POST','/api/payment-transfers/tests',concurrent),sessions))
+        assert after_send(rows[0])['state']=='paid'
         recipe.check('Concurrent requests with the same key reserve and submit exactly one order',len(CALLS)==18 and rows[0]['id']==rows[1]['id'])
         for role in ['AGENT','SUPERVISOR','AUDITOR','CELLULE','CABINET']:recipe.call(clients[role],'POST',f"/api/payment-transfers/{t['id']}/checks",expected=403)
         MODE='uncertain';payload=dict(requestId=str(uuid.uuid4()),phone='0970000001',operator='airtel')
         uncertain=recipe.call(admin,'POST','/api/payment-transfers/tests',payload)
-        assert uncertain['state']=='unknown';recipe.call(admin,'POST','/api/payment-transfers/tests',payload)
+        assert after_send(uncertain)['state']=='unknown'
+        recipe.call(admin,'POST','/api/payment-transfers/tests',payload)
         assert len(CALLS)==19
         MODE='normal';settled=recipe.call(admin,'POST',f"/api/payment-transfers/{uncertain['id']}/checks")
         recipe.check('An uncertain submission is recovered by lookup without replaying the payout',settled['state']=='paid' and len(CALLS)==19)
         MODE='pending';pending=recipe.call(admin,'POST','/api/payment-transfers/tests',dict(requestId=str(uuid.uuid4()),phone='0900000001',operator='afrimoney'))
-        recipe.check('An accepted request remains pending until business confirmation',pending['state']=='pending')
+        recipe.check('An accepted request remains pending until business confirmation',after_send(pending)['state']=='pending')
         MODE='normal'
         report,prime,statement,line,actor=[str(uuid.uuid4()) for _ in range(5)]
         sql(f"insert into app.report(id,external_id,source,reference_code,reported_on,reported_at,title,description,reporter_phone,imported_at,validation_state) values ('{report}','PAY-UI','test','PAY-UI',current_date,now(),'Versement de recette','Synthétique','0810000001',now(),'validated');")
@@ -117,15 +129,29 @@ def main():
             r=client.post(recipe.BASE+f'/api/payment-statements/{statement}/transfers',json=dict(requestId=str(uuid.uuid4()),lineId=line,operator='mpesa'),headers={'X-XSRF-TOKEN':client.cookies.get('XSRF-TOKEN','')},timeout=30)
             return r.status_code
         with ThreadPoolExecutor(2) as pool:codes=list(pool.map(send,same))
+        recipe.until(lambda:len(CALLS)==count+1)
         recipe.check('An authorized payer can pay a line and concurrent clicks cannot duplicate it',sorted(codes)==[200,409] and len(CALLS)==count+1)
         recipe.call(payer,'POST',f'/api/payment-statements/{statement}/attempts',dict(lineId=line,operator='m-pesa',result='paid'),410)
         recipe.check('The retired simulation endpoint cannot mark a reward paid',sql('select count(*) from app.payment_attempt;')=='0')
         recipe.check('Confirmed sandbox transfers do not settle real rewards or paid indicators',sql('select count(*) from app.payment_attempt;')=='0' and recipe.call(admin,'GET','/api/indicators')['figures']['payments']==0)
         # Durable recovery: stop the application with an unfinished reservation; only GET may run after restart.
-        sql(f"update app.payment_transfer set state='submitting',transaction_id=null,started_at=now()-interval '2 minutes',next_check_at=now()-interval '1 second' where id='{pending['id']}';")
+        sql(f"update app.payment_transfer set state='submitting',transaction_id=null,updated_at=now()-interval '2 minutes',next_check_at=now()-interval '1 second' where id='{pending['id']}';")
         before=len(CALLS);backend.terminate();backend.wait(timeout=30);backend=start()
         recipe.until(lambda:sql(f"select state from app.payment_transfer where id='{pending['id']}';")=='paid')
         recipe.check('A restart recovers a stale reservation by its original reference without a second submission',len(CALLS)==before)
+        backend.terminate();backend.wait(timeout=30)
+        env['APP_PAYMENTS_ARAKA_SEND_DELAY']='3600000'
+        backend=start()
+        admin=recipe.login('validation-admin',cfg['adminPassword'])
+        queued=recipe.call(admin,'POST','/api/payment-transfers/tests',
+                           dict(requestId=str(uuid.uuid4()),phone='0810000001',operator='mpesa'))
+        assert queued['state']=='queued' and len(CALLS)==before
+        backend.terminate();backend.wait(timeout=30)
+        env['APP_PAYMENTS_ARAKA_SEND_DELAY']='200'
+        backend=start()
+        admin=recipe.login('validation-admin',cfg['adminPassword'])
+        assert after_send(queued)['state']=='paid'
+        recipe.check('A queued order is dispatched once after restarting the application',len(CALLS)==before+1)
         cfg.update(recetteDatabase=database,statementId=statement,adminUsername='validation-admin',paymasterUsername='araka-paymaster')
         args.runtime.write_text(json.dumps(cfg))
         result={'passed':len(recipe.CHECKS),'checks':recipe.CHECKS}

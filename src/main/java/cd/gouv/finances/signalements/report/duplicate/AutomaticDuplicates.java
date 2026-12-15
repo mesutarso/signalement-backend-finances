@@ -221,7 +221,7 @@ public class AutomaticDuplicates {
                   exists(select 1 from app.payment_statement_line l join app.payment_attempt a on a.line_id=l.id
                     where l.prime_id=p.id and a.result='paid' and a.reference_code not like 'SIM-%%')
                   or exists(select 1 from app.payment_statement_line l join app.payment_transfer t on t.line_id=l.id
-                    where l.prime_id=p.id and t.environment='production' and t.state in ('submitting','pending','unknown','paid'))))
+                    where l.prime_id=p.id and t.environment='production' and t.state in ('queued', 'submitting','pending','unknown','paid'))))
                 """.formatted(marks), Boolean.class, ids.toArray()));
     }
 }

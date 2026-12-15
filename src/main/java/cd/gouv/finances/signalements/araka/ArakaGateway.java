@@ -28,22 +28,28 @@ public class ArakaGateway {
     private Instant tokenUntil = Instant.MIN;
 
     public ArakaResult send(String reference, BigDecimal amount, String wallet, String provider) {
-        if (!properties.configured()) return ArakaResult.failed("not-configured");
+        if (!properties.configured()) return ArakaResult.deferred("not-configured");
         if (!properties.permits(wallet, provider)) return ArakaResult.failed("recipient-blocked");
         if (reference == null || !reference.matches("[A-Za-z0-9]{1,20}") || amount == null || amount.signum() <= 0
                 || amount.scale() > 2 || amount.compareTo(new BigDecimal("999999.99")) > 0) return ArakaResult.failed("invalid-order");
         return guarded(() -> {
-            var auth = authentication();
-            if (auth == null) return ArakaResult.failed("authentication");
+            String auth;
+            try {
+                auth = authentication();
+            } catch (RestClientException unavailable) {
+                return new ArakaResult("queued", "authentication-unavailable", null, true);
+            }
+            if (auth == null) return ArakaResult.deferred("authentication");
             var payload = Map.of("order", Map.of("transactionReference", reference, "amount", amount, "currency", "CDF"),
                     "destination", Map.of("provider", provider, "walletID", wallet));
             var response = request("/api/Pay/sendmobilemoney", payload, auth);
             if (response.http() == 401) invalidate(auth);
-            return ArakaResponse.parse(response.http(), response.body(), reference, null, false);
+            var order = new ArakaResponse.Order(reference, amount, wallet, provider);
+            return ArakaResponse.parse(response.http(), response.body(), order, null, !properties.sandbox());
         }, false);
     }
 
-    public ArakaResult lookup(String reference, String transactionId) {
+    public ArakaResult lookup(String reference, String transactionId, BigDecimal amount, String wallet, String provider) {
         if (!properties.configured()) return ArakaResult.unknown("not-configured");
         return guarded(() -> {
             var auth = authentication();
@@ -51,14 +57,15 @@ public class ArakaGateway {
             // Always use the original reference: this also detects duplicate provider transactions.
             var response = request("/api/Reporting/transactionstatusbyreference/" + reference, null, auth);
             if (response.http() == 401) invalidate(auth);
-            return ArakaResponse.parse(response.http(), response.body(), reference, transactionId, true);
+            var order = new ArakaResponse.Order(reference, amount, wallet, provider);
+            return ArakaResponse.parse(response.http(), response.body(), order, transactionId, !properties.sandbox());
         }, true);
     }
 
     private ArakaResult guarded(java.util.function.Supplier<ArakaResult> call, boolean inquiry) {
-        if (!capacity.tryAcquire()) return inquiry ? ArakaResult.unknown("busy") : ArakaResult.failed("busy");
+        if (!capacity.tryAcquire()) return inquiry ? ArakaResult.unknown("busy") : ArakaResult.deferred("busy");
         try { return arakaCircuitBreaker.executeSupplier(call); }
-        catch (CallNotPermittedException open) { return inquiry ? ArakaResult.unknown("circuit-open") : ArakaResult.failed("circuit-open"); }
+        catch (CallNotPermittedException open) { return inquiry ? ArakaResult.unknown("circuit-open") : ArakaResult.deferred("circuit-open"); }
         catch (RestClientException failure) { return ArakaResult.unknown("network-uncertain"); }
         catch (RuntimeException invalid) { return ArakaResult.unknown("invalid-response"); }
         finally { capacity.release(); }

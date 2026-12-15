@@ -196,7 +196,7 @@ public class ReadAdministrationReports {
                         line.statement_id, r.reported_at,
                         case
                             when attempt.result = 'paid' or transfer.state = 'paid' then 'paid'
-                            when transfer.state in ('submitting', 'pending') then 'pending'
+                            when transfer.state in ('queued', 'submitting', 'pending') then 'pending'
                             when transfer.state = 'unknown' or attempt.result = 'unknown' and transfer.state is null then 'unknown'
                             when transfer.state = 'failed' or attempt.result = 'failed' then 'failed'
                             when statement.status = 'authorized' then 'to-pay'
@@ -216,7 +216,7 @@ public class ReadAdministrationReports {
                         order by started_at desc, id desc limit 1
                     ) transfer on true
                     where (p.status = 'approved' and r.validation_state = 'validated'
-                        or attempt.result = 'paid' or transfer.state in ('paid', 'submitting', 'pending', 'unknown'))
+                        or attempt.result = 'paid' or transfer.state in ('paid', 'queued', 'submitting', 'pending', 'unknown'))
                     %s
                 ), filtered as (select * from payments %s)
                 """.formatted(reportId == null ? "" : "and r.id = ?", status == null ? "" : "where status = ?");

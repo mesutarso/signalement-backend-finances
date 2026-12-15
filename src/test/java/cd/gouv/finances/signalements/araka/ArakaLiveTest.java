@@ -29,7 +29,7 @@ class ArakaLiveTest {
                 var reference = "FT"+UUID.randomUUID().toString().replace("-","").substring(0,18);
                 var wallet = "+243"+entry.getValue()+"000000"+i;
                 var sent = gateway.send(reference, new BigDecimal("5000.00"), wallet, entry.getKey());
-                var found = gateway.lookup(reference, sent.transactionId());
+                var found = gateway.lookup(reference, sent.transactionId(), new BigDecimal("5000.00"), wallet, entry.getKey());
                 var expected = i<=2 ? "paid" : "failed";
                 var row = Map.<String,Object>of("provider",entry.getKey(),"wallet",wallet,"reference",reference,
                         "sentState",sent.state(),"sentCode",sent.code(),"lookupState",found.state(),"lookupCode",found.code(),"expected",expected);

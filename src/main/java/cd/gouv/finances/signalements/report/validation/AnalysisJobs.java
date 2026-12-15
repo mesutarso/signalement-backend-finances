@@ -72,7 +72,7 @@ public class AnalysisJobs {
                   and not exists (
                     select 1 from app.prime p join app.payment_statement_line l on l.prime_id = p.id
                     join app.payment_transfer t on t.line_id = l.id where p.report_id = r.id
-                      and t.environment = 'production' and t.state in ('submitting', 'pending', 'unknown', 'paid'))
+                      and t.environment = 'production' and t.state in ('queued', 'submitting', 'pending', 'unknown', 'paid'))
                 order by r.reported_at, r.id
                 """, (row, index) -> row.getObject(1, UUID.class));
         reports.forEach(id -> enqueue(id, false));
