@@ -62,6 +62,7 @@ class DirectRewardPaymentsTest {
                 configure(false);
                 exercise();
                 partialPayments();
+                searchDeclarants();
             } finally {
                 statement.execute("drop database " + database);
             }
@@ -87,7 +88,7 @@ class DirectRewardPaymentsTest {
         invoice("person", 7500);
         invoice("other", 4000);
         jdbc.update("insert into app.beneficiary_account values ('person','identity','proof',?,now())", actor);
-        var page = rewards.list(0, "amount-desc", true);
+        var page = rewards.list(0, "amount-desc", true, "");
         assertThat(page.total()).isEqualTo(2);
         assertThat(page.items().getLast().blocker()).isNull();
         var group = page.items().getFirst();
@@ -125,8 +126,8 @@ class DirectRewardPaymentsTest {
         assertThat(count("payment_attempt")).isEqualTo(3);
         assertThat(jdbc.queryForObject("select count(distinct reference_code) from app.payment_attempt", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("select confirmed_amount from app.payment_sms where kind='paid'", Long.class)).isEqualTo(17500);
-        assertThat(rewards.list(0,"recent",true).total()).isOne();
-        assertThat(rewards.list(0,"recent",true).items()).noneMatch(g -> "person".equals(g.name()));
+        assertThat(rewards.list(0,"recent",true, "").total()).isOne();
+        assertThat(rewards.list(0,"recent",true, "").items()).noneMatch(g -> "person".equals(g.name()));
         assertThat(rewards.reports(first, 0).total()).isZero();
         assertThat(overview.read(null, null, null, "paid", 0).totals().paid()).isEqualTo(17500);
         assertThat(administration.payments(0, null, "paid").total()).isEqualTo(3);
@@ -157,7 +158,7 @@ class DirectRewardPaymentsTest {
         tx.executeWithoutResult(status -> payments.returnForVerification(first,
                 new DirectRewardPayments.Return(unpaid.version(), "Vérifier la facture"), actor));
         tx.executeWithoutResult(status -> decisions.apply(fourth, "automatic", null));
-        assertThat(rewards.list(0,"recent",true).total()).isOne();
+        assertThat(rewards.list(0,"recent",true, "").total()).isOne();
         assertThat(rewards.reports(first, 0).items()).filteredOn(r -> "doubt".equals(r.outcome())).hasSize(4)
                 .allMatch(r -> "Vérifier la facture".equals(r.reason()));
         assertThat(jdbc.queryForObject("select count(*) from app.prime where status='withdrawn'", Integer.class)).isEqualTo(4);
@@ -231,11 +232,35 @@ class DirectRewardPaymentsTest {
         assertThat(tx.execute(status -> transfers.claimSend(rest.id()).amount()).intValueExact()).isEqualTo(10000);
         tx.executeWithoutResult(status -> transfers.submitted(rest.id(),
                 new ArakaResult("paid", "approved", "partial-two", false, true)));
-        assertThat(rewards.list(0, "recent", true).items()).noneMatch(g -> "partial".equals(g.name()));
+        assertThat(rewards.list(0, "recent", true, "").items()).noneMatch(g -> "partial".equals(g.name()));
         assertThat(rewards.reports(last, 0).total()).isZero();
         assertThat(jdbc.queryForObject("select count(*) from app.beneficiary_account where declarant_id='partial'", Integer.class)).isZero();
         jdbc.update("insert into app.beneficiary_account values ('partial','common','proof',?,now()), ('other','common','proof',?,now())", actor, actor);
         assertThatThrownBy(() -> pay(group("other"))).hasMessage("beneficiary-ceiling");
+    }
+
+    private void searchDeclarants() {
+        var id = invoice("search", 5000);
+        invoice("search", 7500);
+        jdbc.update("update app.report set reporter_name='ÉlodieMbuyi', reporter_phone='+243 82 123 45 67' where reporter_user_id='search'");
+        jdbc.update("update app.prime set phone='+243 82 123 45 67' where declarant_id='search'");
+        for (int i = 0; i < 21; i++) invoice("decoy" + i, 1000);
+        assertThat(rewards.list(0, "recent", true, "").items()).noneMatch(g -> "ÉlodieMbuyi".equals(g.name()));
+        var expected = rewards.list(0, "amount-desc", true, "").items().getFirst();
+        assertThat(expected.amount()).isEqualTo(12500);
+        for (var q : new String[]{"  ELODIE mbuyi ", "Élo", "buyi", "0821234567", "+243 82 123-45-67", "00243821234567", "123 45"}) {
+            var result = rewards.list(12, "recent", true, q);
+            assertThat(result.total()).as(q).isOne();
+            assertThat(result.page()).isZero();
+            assertThat(result.items()).containsExactly(expected);
+        }
+        assertThat(rewards.current(id, expected.version()).dueIds()).hasSize(2);
+        assertThat(rewards.list(0, "recent", false, "mbuyi").total()).isZero();
+        assertThat(rewards.list(0, "recent", false, "08212").items()).singleElement().satisfies(g -> assertThat(g.name()).isNull());
+        assertThat(rewards.list(0, "recent", true, "%_").items()).isEmpty();
+        assertThat(rewards.list(0, "recent", true, "partial").items()).isEmpty();
+        assertThat(rewards.list(1, "recent", true, "decoy").items()).hasSize(1);
+        assertThat(rewards.list(0, "recent", true, "+243810000001").total()).isEqualTo(23);
     }
 
     private DeclarantRewards.Group group() {
@@ -243,7 +268,7 @@ class DirectRewardPaymentsTest {
     }
 
     private DeclarantRewards.Group group(String name) {
-        return rewards.list(0,"recent",true).items().stream().filter(g -> name.equals(g.name())).findFirst().orElseThrow();
+        return rewards.list(0,"recent",true, "").items().stream().filter(g -> name.equals(g.name())).findFirst().orElseThrow();
     }
 
     private DirectRewardPayments.Receipt pay(DeclarantRewards.Group group) {
