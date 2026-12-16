@@ -42,4 +42,33 @@ class StoreReportTest {
         verify(repository, times(1)).save(any());
         verify(duplicates).screenImported(saved.get().getId());
     }
+
+    @Test
+    void recoveryKeepsExistingPhotosAndSchedulesOnlyNewEvidence() {
+        var repo = mock(ReportRepository.class);
+        var jobs = mock(AnalysisJobs.class);
+        var duplicates = mock(AutomaticDuplicates.class);
+        var store = new StoreReport(repo, Clock.systemUTC(), jobs, duplicates);
+        var report = new Report(UUID.randomUUID(), "r1", "facno", "r1", LocalDate.now(),
+                LocalDateTime.now(), "Test", "", null, null, null, null, Instant.now());
+        org.springframework.test.util.ReflectionTestUtils.setField(report, "validationState", "doubt");
+        var id = report.getId();
+        when(repo.findById(id)).thenReturn(Optional.of(report));
+        var first = new SourcedPhoto("p1", "image/jpeg", new byte[]{1});
+        var missing = new SourcedPhoto("p2", "image/jpeg", new byte[0]);
+        assertThat(store.recover(id, "r1", "doubt", List.of())).isEqualTo(new StoreReport.Recovery(0, false, true));
+        assertThat(store.recover(id, "r1", "doubt", List.of(first, missing)).added()).isOne();
+        assertThat(store.recover(id, "r1", "doubt", List.of(first, missing)).added()).isZero();
+        assertThat(report.needsPhotoRecovery()).isTrue();
+        var second = new SourcedPhoto("p2", "image/jpeg", new byte[]{2});
+        org.springframework.test.util.ReflectionTestUtils.setField(report, "validationState", "validated");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> store.recover(id, "r1", "doubt", List.of(second)))
+                .hasMessage("photo-retry-stale");
+        assertThat(store.recover(id, "r1", "validated", List.of(first, second)).added()).isOne();
+        assertThat(report.getPhotos()).hasSize(2);
+        assertThat(report.needsPhotoRecovery()).isFalse();
+        verify(jobs).enqueue(id, true);
+        verify(duplicates).screenImported(id);
+        verify(repo, never()).save(any());
+    }
 }

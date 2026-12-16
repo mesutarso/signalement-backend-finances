@@ -63,6 +63,7 @@ public final class ReportMapper {
                 includeReporter ? report.getReporterEmail() : null,
                 includeReporter ? report.getReporterPhone() : null,
                 includeReporter ? report.getReporterUserId() : null,
+                report.needsPhotoRecovery(),
                 report.getPhotos().stream()
                         .map(photo -> new PhotoResponse(
                                 photo.getId(),

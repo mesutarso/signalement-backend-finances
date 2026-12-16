@@ -152,4 +152,30 @@ class ReportControllerTest {
                 .andExpect(status().isForbidden());
         org.mockito.Mockito.verifyNoInteractions(requestPhotoReadingCommand);
     }
+
+    @MockitoBean
+    private cd.gouv.finances.signalements.report.command.RecoverReportPhotos recovery;
+
+    @Test
+    void recoverPhotosRequiresCsrfAndForwardsOnlyTheDossier() throws Exception {
+        var id = java.util.UUID.randomUUID();
+        var path = "/api/reports/" + id + "/photos/recover";
+        var principal = new cd.gouv.finances.signalements.access.security.AccountUserDetails(
+                java.util.UUID.randomUUID(), "responsable", "hash", Role.SUPERVISOR, true, true);
+        org.mockito.Mockito.when(userDetailsService.loadUserByUsername("responsable")).thenReturn(principal);
+        var supervisor = org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(principal);
+        mockMvc.perform(post(path).with(supervisor)).andExpect(status().isForbidden());
+        org.mockito.Mockito.when(recovery.execute(id, true)).thenReturn(
+                new cd.gouv.finances.signalements.report.command.StoreReport.Recovery(1, true, false));
+        mockMvc.perform(post(path).with(supervisor).with(csrf())).andExpect(status().isOk());
+        org.mockito.Mockito.verify(recovery).execute(id, true);
+    }
+
+    @Test
+    @WithRole(Role.AUDITOR)
+    void readOnlyProfileCannotRecoverPhotos() throws Exception {
+        mockMvc.perform(post("/api/reports/" + java.util.UUID.randomUUID() + "/photos/recover")
+                .with(csrf())).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(recovery);
+    }
 }

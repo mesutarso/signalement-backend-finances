@@ -9,6 +9,8 @@ import cd.gouv.finances.signalements.report.duplicate.PrepareDuplicateAlerts;
 import cd.gouv.finances.signalements.report.dto.DuplicateDecisionBody;
 import cd.gouv.finances.signalements.report.command.LinkPhotoRequestCommand;
 import cd.gouv.finances.signalements.report.command.RequestPhotoCommand;
+import cd.gouv.finances.signalements.report.command.RecoverReportPhotos;
+import cd.gouv.finances.signalements.report.command.StoreReport;
 import cd.gouv.finances.signalements.report.command.RequestPhotoReadingCommand;
 import cd.gouv.finances.signalements.report.dto.PhotoLinkBody;
 import cd.gouv.finances.signalements.report.dto.PhotoReadingResponse;
@@ -53,6 +55,7 @@ public class ReportController {
     private final AssignReportCommand assignReportCommand;
     private final RequestPhotoReadingCommand requestPhotoReadingCommand;
     private final RequestPhotoCommand requestPhotoCommand;
+    private final RecoverReportPhotos recoverReportPhotos;
     private final LinkPhotoRequestCommand linkPhotoRequestCommand;
     private final PrepareDuplicateAlerts prepareDuplicateAlerts;
     private final DecideDuplicateCommand decideDuplicateCommand;
@@ -122,6 +125,14 @@ public class ReportController {
         recordAudit.allowed(account.getAccountId(), "duplicate", "report", id.toString());
         prepareDuplicateAlerts.execute(id);
         return readReportQuery.execute(id, account.hasPermission("report.identity"));
+    }
+
+    @PostMapping("/api/reports/{id}/photos/recover")
+    public StoreReport.Recovery recoverPhotos(@PathVariable UUID id, @AuthenticationPrincipal AccountUserDetails account) {
+        var result = recoverReportPhotos.execute(id, account.hasPermission("import.run"));
+        recordAudit.allowed(account.getAccountId(), "report-photos-recover", "report", id.toString(),
+                "added=" + result.added() + ", complete=" + result.complete());
+        return result;
     }
 
     @PostMapping("/api/reports/{id}/photos/{photoId}/readings")

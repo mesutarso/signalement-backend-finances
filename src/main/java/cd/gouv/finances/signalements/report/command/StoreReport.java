@@ -7,7 +7,10 @@ import cd.gouv.finances.signalements.report.entity.ReportPhoto;
 import cd.gouv.finances.signalements.report.repository.ReportRepository;
 import cd.gouv.finances.signalements.report.source.ReportSource;
 import cd.gouv.finances.signalements.report.source.SourcedReport;
+import cd.gouv.finances.signalements.report.ReportRejected;
+import cd.gouv.finances.signalements.report.source.SourcedPhoto;
 import java.time.Clock;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -41,8 +44,8 @@ public class StoreReport {
                     incoming.reporterPhone(),
                     incoming.reporterUserId(),
                     clock.instant());
-            var photos = addPhotos(report, incoming);
-            report.recordSourcePhotoCompleteness(complete(incoming));
+            var photos = addPhotos(report, incoming.photos());
+            report.recordSourcePhotoCompleteness(complete(incoming.photos()));
             reportRepository.save(report);
             reportRepository.flush();
             analysisJobs.enqueue(report.getId(), true);
@@ -50,8 +53,8 @@ public class StoreReport {
             return new Outcome(true, photos);
         }
         var report = existing.get();
-        var photos = addPhotos(report, incoming);
-        var completenessChanged = report.recordSourcePhotoCompleteness(complete(incoming));
+        var photos = addPhotos(report, incoming.photos());
+        var completenessChanged = report.recordSourcePhotoCompleteness(complete(incoming.photos()));
         if (photos > 0 || completenessChanged) {
             reportRepository.flush();
             if (photos > 0) analysisJobs.enqueue(report.getId(), true);
@@ -66,14 +69,34 @@ public class StoreReport {
         }
     }
 
-    private static boolean complete(SourcedReport incoming) {
-        return !incoming.photos().isEmpty() && incoming.photos().stream()
+    @Transactional
+    public Recovery recover(UUID id, String externalId, String state, List<SourcedPhoto> photos) {
+        analysisJobs.lock();
+        var report = reportRepository.findById(id).orElseThrow(() -> new ReportRejected("report-absent", 404));
+        if (!externalId.equals(report.getExternalId()) || !state.equals(report.getValidationState())
+                || !report.needsPhotoRecovery()) throw new ReportRejected("photo-retry-stale", 409);
+        var added = addPhotos(report, photos);
+        var complete = complete(photos);
+        report.recordSourcePhotoCompleteness(complete);
+        reportRepository.flush();
+        // A closed decision and its payment must survive an attachment recovery.
+        if (added > 0 && "doubt".equals(state)) {
+            analysisJobs.enqueue(id, true);
+            screen(id);
+        }
+        return new Recovery(added, complete, photos.isEmpty());
+    }
+
+    public record Recovery(int added, boolean complete, boolean emptySource) { }
+
+    private static boolean complete(List<SourcedPhoto> photos) {
+        return !photos.isEmpty() && photos.stream()
                 .allMatch(photo -> photo.alreadyStored() || photo.content() != null && photo.content().length > 0);
     }
 
-    private static int addPhotos(Report report, SourcedReport incoming) {
+    private static int addPhotos(Report report, List<SourcedPhoto> photos) {
         var added = 0;
-        for (var photo : incoming.photos()) {
+        for (var photo : photos) {
             if (photo.alreadyStored() || photo.content() == null || photo.content().length == 0) {
                 continue;
             }

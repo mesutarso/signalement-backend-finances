@@ -23,6 +23,7 @@ public class ApiExceptionHandler {
             Map.entry("conflict", "Cet identifiant existe déjà."),
             Map.entry("last-administrator", "Le dernier administrateur doit rester actif."),
             Map.entry("absent", "Ce compte est introuvable."),
+            Map.entry("photo-retry-stale", "Le dossier a changé. Actualisez la page."),
             Map.entry("report-absent", "Ce signalement est introuvable."),
             Map.entry("photo-absent", "Cette photo est introuvable."),
             Map.entry("period", "La date de fin précède la date de début."),
