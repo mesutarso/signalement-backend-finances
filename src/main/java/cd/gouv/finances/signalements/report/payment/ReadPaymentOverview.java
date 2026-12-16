@@ -25,7 +25,8 @@ public class ReadPaymentOverview {
     private static final String SOURCE = """
             with obligations as (
                 select p.id, p.report_id, r.reference_code, p.amount, coalesce(paid.amount, 0) as paid,
-                    case when s.exceptional or a.finding = 'exceptional-validation'
+                    case when s.exceptional or exists (select 1 from app.qualification q
+                        where q.report_id = r.id and q.finding = 'exceptional-validation')
                          then 'exception' else 'standard' end as regime,
                     case
                         when r.validation_state <> 'validated' or p.status = 'withdrawn' then 'closed'
