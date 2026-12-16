@@ -8,7 +8,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import cd.gouv.finances.signalements.config.PlatformProperties;
 import cd.gouv.finances.signalements.config.SecurityConfig;
-import cd.gouv.finances.signalements.report.command.AssignReportCommand;
 import cd.gouv.finances.signalements.audit.command.RecordAudit;
 import cd.gouv.finances.signalements.report.command.DecideDuplicateCommand;
 import cd.gouv.finances.signalements.report.command.LinkPhotoRequestCommand;
@@ -74,9 +73,6 @@ class ReportControllerTest {
 
     @MockitoBean
     private ReadAssigneesQuery readAssigneesQuery;
-
-    @MockitoBean
-    private AssignReportCommand assignReportCommand;
 
     @MockitoBean
     private RequestPhotoReadingCommand requestPhotoReadingCommand;

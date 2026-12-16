@@ -99,7 +99,8 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.GET, "/api/access/roles").hasAuthority("rbac.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/reports/assignees").hasAuthority("report.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/reports", "/api/reports/**").hasAuthority("report.read");
-                    requests.requestMatchers(HttpMethod.PUT, "/api/reports/*/assignment").hasAuthority("report.assign");
+                    requests.requestMatchers(HttpMethod.GET, "/api/review-queue/activity", "/api/review-queue/history").hasAuthority("report.monitor");
+                    requests.requestMatchers("/api/review-queue", "/api/review-queue/**").hasAuthority("report.review");
                     requests.requestMatchers(HttpMethod.POST, "/api/reports/*/assessment", "/api/reports/*/assessment/fiscal-status", "/api/reports/*/assessment/decision", "/api/reports/*/duplicates/*", "/api/reports/*/photos/*/requests", "/api/reports/*/photo-requests/*/links", "/api/reports/*/photo-requests/*/deliveries").hasAuthority("report.review");
                     requests.requestMatchers(HttpMethod.POST, "/api/reports/*/analysis", "/api/reports/*/analysis/start", "/api/reports/*/photos/recover", "/api/reports/*/photos/*/readings").hasAuthority("report.analyze");
                     requests.requestMatchers(HttpMethod.POST, "/api/reports/*/supervision").hasAuthority("supervision.write");

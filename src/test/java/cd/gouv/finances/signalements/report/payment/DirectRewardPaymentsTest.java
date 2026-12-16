@@ -185,6 +185,12 @@ class DirectRewardPaymentsTest {
         var registry = new BeneficiaryRegistry(jdbc, null, new ActiveRule(jdbc), clock);
         var review = new ReviewAssessment(jdbc, new AssessmentStore(jdbc, new ObjectMapper(), null),
                 new AssessmentEvidence(jdbc), decisions, registry, clock, null, fixed);
+        var queue = new cd.gouv.finances.signalements.report.validation.ReviewQueue(jdbc,
+                new cd.gouv.finances.signalements.report.prime.BeneficiaryRegistry(jdbc, null, null, java.time.Clock.systemUTC()));
+        tx.executeWithoutResult(status -> queue.start(copy, true, actor));
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> queue.start(copy, false, UUID.randomUUID())))
+                .hasMessage("queue-busy");
+        tx.executeWithoutResult(status -> queue.start(fourth, true, actor));
         var agent = new AccountUserDetails(actor, "fixture", "", Role.AGENT, true, true);
         jdbc.update("update app.report_assessment set vat_charged='yes' where report_id in (?,?)", fourth, copy);
         var decision = new AssessmentResolution(1, "validate", "non-normalized");

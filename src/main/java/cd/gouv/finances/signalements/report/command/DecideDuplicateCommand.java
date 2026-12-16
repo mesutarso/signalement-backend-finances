@@ -4,6 +4,7 @@ import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.duplicate.PrepareDuplicateAlerts;
 import cd.gouv.finances.signalements.report.entity.DuplicateAlert;
 import cd.gouv.finances.signalements.report.repository.DuplicateAlertRepository;
+import cd.gouv.finances.signalements.report.validation.ReviewQueue;
 import java.time.Clock;
 import java.util.Set;
 import java.util.UUID;
@@ -24,6 +25,8 @@ public class DecideDuplicateCommand {
     private final cd.gouv.finances.signalements.report.prime.BeneficiaryRegistry beneficiaries;
     private final cd.gouv.finances.signalements.report.validation.AnalysisJobs analysisJobs;
 
+    private final ReviewQueue queue;
+
     @PreAuthorize("hasAuthority('report.review')")
     @Transactional
     public void execute(UUID reportId, UUID alertId, String decision, String reason, UUID actorId) {
@@ -41,6 +44,8 @@ public class DecideDuplicateCommand {
             }
             throw new ReportRejected("duplicate-decided", 409);
         }
+        var related = reportId.equals(alert.getReportId()) ? alert.getOtherReportId() : alert.getReportId();
+        queue.checkDuplicate(reportId, related, actorId);
         var winner = DuplicateAlert.CONFIRMED.equals(chosen) ? prepareDuplicateAlerts.winner(alert.getReportId(), alert.getOtherReportId()) : null;
         if (DuplicateAlert.CONFIRMED.equals(chosen) && winner == null) {
             throw new ReportRejected("report-absent", 404);

@@ -4,6 +4,7 @@ import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.sms.SmsResult;
 import cd.gouv.finances.signalements.sms.UnikronProperties;
 import java.sql.Timestamp;
+import cd.gouv.finances.signalements.report.validation.ReviewQueue;
 import java.time.Clock;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -24,7 +25,10 @@ public class MessageDeliveryStore {
     public Submission claim(UUID messageId) { return reserve(messageId, null, null); }
 
     @Transactional
-    public Submission claimPhoto(UUID reportId, UUID requestId) { return reserve(null, reportId, requestId); }
+    public Submission claimPhoto(UUID reportId, UUID requestId, UUID actorId) {
+        ReviewQueue.requireOwnerIfPending(jdbc, reportId, actorId);
+        return reserve(null, reportId, requestId);
+    }
 
     private Submission reserve(UUID messageId, UUID reportId, UUID requestId) {
         if (requestId != null) {

@@ -6,6 +6,7 @@ import cd.gouv.finances.signalements.report.entity.PhotoRequest;
 import cd.gouv.finances.signalements.report.message.DeclarantMessageText;
 import cd.gouv.finances.signalements.report.validation.AnalysisJobs;
 import cd.gouv.finances.signalements.report.validation.AssessmentStore;
+import cd.gouv.finances.signalements.report.validation.ReviewQueue;
 import java.time.Clock;
 import java.sql.Timestamp;
 import java.util.UUID;
@@ -30,6 +31,7 @@ public class RequestPhotoCommand {
         var assessment = assessments.lock(reportId);
         if (!"doubt".equals(assessment.state()) || !"done".equals(assessment.jobState()))
             throw new ReportRejected("photo-request-state", 409);
+        ReviewQueue.requireOwner(jdbc, reportId, actorId);
         var kept = reason == null ? "" : reason.trim();
         if (kept.isBlank() || kept.length() > 500) throw new ReportRejected("photo-request-reason", 400);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from app.report_photo where id=? and report_id=?)", Boolean.class, photoId, reportId)))

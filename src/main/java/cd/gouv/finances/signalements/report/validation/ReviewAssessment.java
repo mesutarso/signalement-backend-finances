@@ -36,6 +36,7 @@ public class ReviewAssessment {
         var current = store.lock(reportId);
         requireCurrent(current, review.revision());
         requirePending(current);
+        ReviewQueue.requireOwner(jdbc, reportId, actorId);
         requireNotScreened(current);
         if ("yes".equals(current.vatCharged())) throw new ReportRejected("assessment-vat-established", 409);
         if (AssessmentEvidence.hasCompleteNormalization(current)) {
@@ -57,6 +58,7 @@ public class ReviewAssessment {
         var current = store.lock(reportId);
         requireCurrent(current, review.revision());
         requirePending(current);
+        ReviewQueue.requireOwner(jdbc, reportId, actorId);
         requireNotScreened(current);
         var normalizationEvidence = "unknown".equals(review.normalization()) ? null
                 : java.util.Objects.equals(review.normalization(), current.normalization()) && clean(current.normalizationEvidence()) != null
@@ -90,6 +92,7 @@ public class ReviewAssessment {
         var administrator = account.getRole() == Role.ADMINISTRATOR;
         if (!administrator || !Set.of("validated", "rejected").contains(current.state())) {
             requirePending(current);
+            ReviewQueue.requireOwner(jdbc, reportId, account.getAccountId());
         } else {
             requireUnpaid(reportId);
         }
