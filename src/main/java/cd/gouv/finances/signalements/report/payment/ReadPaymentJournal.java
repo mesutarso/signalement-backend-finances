@@ -28,7 +28,8 @@ public class ReadPaymentJournal {
             with attempts as (
                 select t.id, l.prime_id, l.statement_id, s.reference_code as statement_reference,
                     t.reference, t.transaction_id, t.provider, t.amount, t.state, t.code,
-                    t.started_at, t.updated_at, t.last_checked_at, t.provider_reason, t.reward_selection_id,
+                    t.started_at, t.updated_at, t.last_checked_at, t.provider_reason,
+                    coalesce(t.reward_selection_id, i.batch_id) as batch_id,
                     case when t.environment='production' then (select m.status from app.payment_sms m
                         where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='ready') end as ready_sms,
                     case when t.environment='production' then (select m.status from app.payment_sms m
@@ -40,6 +41,7 @@ public class ReadPaymentJournal {
                 join app.payment_statement_line l on l.id=t.line_id
                 join app.payment_statement s on s.id=l.statement_id
                 join app.prime p on p.id=l.prime_id
+                left join app.exception_payment_item i on i.id=t.request_id
                 where t.environment=?
             )
             """;
@@ -140,8 +142,19 @@ public class ReadPaymentJournal {
     }
 
     public List<Entry> batch(String environment, UUID id) {
-        return jdbc.query(SOURCE + "select * from attempts where reward_selection_id=? order by started_at, id",
-                ReadPaymentJournal::entry, environment(environment), id);
+        return jdbc.query(SOURCE + """
+                select * from attempts where batch_id=?
+                union all
+                select i.id, l.prime_id, l.statement_id, s.reference_code, null, null, i.provider, l.amount,
+                    i.state, i.failure_code, b.created_at, b.created_at, null, null, b.id,
+                    null, null, false, 1
+                from app.exception_payment_item i
+                join app.exception_payment_batch b on b.id=i.batch_id
+                join app.payment_statement_line l on l.id=i.line_id
+                join app.payment_statement s on s.id=l.statement_id
+                where b.environment=? and b.id=? and i.state in ('queued','blocked')
+                order by started_at, id
+                """, ReadPaymentJournal::entry, environment(environment), id, environment, id);
     }
 
     private String environment(String requested) {
@@ -158,6 +171,6 @@ public class ReadPaymentJournal {
                 row.getString("code"), row.getTimestamp("started_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
                 checkedAt == null ? null : checkedAt.toInstant(), row.getString("provider_reason"),
                 row.getString("ready_sms"), row.getString("paid_sms"), row.getBoolean("retryable"),
-                row.getObject("reward_selection_id", UUID.class));
+                row.getObject("batch_id", UUID.class));
     }
 }

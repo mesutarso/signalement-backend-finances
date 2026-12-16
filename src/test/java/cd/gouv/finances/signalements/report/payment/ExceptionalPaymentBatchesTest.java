@@ -114,6 +114,9 @@ class ExceptionalPaymentBatchesTest {
             assertThat(results.getFirst().get()).isEqualTo(expected);
             assertThat(results.getLast().get()).isEqualTo(expected);
         }
+        var batchJournal = new ReadPaymentJournal(jdbc, properties, mock(PaymentBalanceMonitor.class), limits);
+        assertThat(batchJournal.batch("production", request.requestId())).extracting(ReadPaymentJournal.Entry::state)
+                .containsExactly("queued", "queued");
         assertThat(limits.budget().remaining()).isZero();
         assertThatThrownBy(() -> limits.reserve(java.math.BigDecimal.ONE))
                 .isInstanceOfSatisfying(ReportRejected.class, e -> assertThat(e.code()).isEqualTo("payment-daily-limit"));
@@ -145,6 +148,8 @@ class ExceptionalPaymentBatchesTest {
         transfers.submitted(sent.id(), new ArakaResult("paid", "approved", "FIXTURE", false, true));
 
         assertThat(reports.page(period, 0).items()).extracting(ReadExceptionRegime.Report::paymentState).containsExactly("unvalidated", "paid");
+        assertThat(batchJournal.batch("production", request.requestId())).extracting(ReadPaymentJournal.Entry::state)
+                .containsExactlyInAnyOrder("paid", "blocked");
         assertThat(batches.authorize(request, actor).count()).isEqualTo(2);
         assertThat(jdbc.queryForObject("select count(*) from app.payment_attempt", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select count(*) from app.exception_payment_item where state = 'blocked'", Integer.class)).isEqualTo(1);
