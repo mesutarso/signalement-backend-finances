@@ -86,12 +86,10 @@ public class DeclarantRewards {
                 when g.pending>0 then 'pending'
                 when not g.consistent or g.phone is null or (n.state is not null and (n.state<>'ready' or n.phone<>g.phone)) then 'phone'
                 when g.duplicate then 'duplicate'
-                when ba.declarant_id is null then 'identity'
                 when (select action from app.prime_suspension where declarant_id=g.declarant_id
                     order by recorded_at desc, id desc limit 1)='suspended' then 'suspended'
             end as blocker
             from grouped g
-            left join app.beneficiary_account ba on ba.declarant_id=g.declarant_id
             left join app.payout_number n on n.declarant_id=g.declarant_id
             """;
 

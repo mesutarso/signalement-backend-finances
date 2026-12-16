@@ -31,7 +31,9 @@ Les appels FACNO (liste, détail et images) utilisent Resilience4j CircuitBreake
 
 La [validation des factures et les récompenses configurables](VALIDATION.md) décrit le circuit actuel, la vérification fiscale manuelle en attendant DGI-REP et la reprise des anciennes décisions.
 
-Le contrôle des bénéficiaires, les courriers par service, le budget et les archives de rapports sont décrits dans [la recette du 10 novembre 2026](RECETTE_2026-11-10.md). Elle fournit les commandes reproductibles et les limites de validation externe. Une identité vérifiée est requise avant toute approbation de prime. Les nouvelles API SITAX, les notifications et la gateway ne sont pas activées par ces corrections.
+Le contrôle des bénéficiaires, les courriers par service, le budget et les archives de rapports sont décrits dans [la recette du 10 novembre 2026](RECETTE_2026-11-10.md). Elle fournit les commandes reproductibles et les limites de validation externe. Les nouvelles API SITAX, les notifications et la gateway ne sont pas activées par ces corrections.
+
+Dans Récompenses, les factures validées sont payables directement à partir de l’identifiant du déclarant et du numéro enregistrés dans les dossiers. Le plafond cumule les montants réservés et payés du déclarant et, le cas échéant, des autres comptes déjà rattachés au même bénéficiaire. Le rattachement manuel reste requis pour les lots du régime exceptionnel et l’ancien circuit d’approbation des primes.
 
 ## SMS Unikron
 

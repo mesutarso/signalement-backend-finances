@@ -44,7 +44,6 @@ public class ReadPaymentOverview {
                                 and p.phone = nullif(btrim(r.reporter_phone), '')
                                 and p.declarant_id = nullif(btrim(r.reporter_user_id), '')
                                 and (n.state is null or (n.state='ready' and n.phone=p.phone))
-                                and exists (select 1 from app.beneficiary_account b where b.declarant_id=p.declarant_id)
                                 and not exists (select 1 from app.prime other where other.declarant_id=p.declarant_id
                                     and other.status<>'withdrawn' and other.phone<>p.phone))
                             )

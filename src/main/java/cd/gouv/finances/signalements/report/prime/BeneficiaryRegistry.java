@@ -36,10 +36,11 @@ public class BeneficiaryRegistry {
         var declarant = declarant(reference);
         var key = key(declarant);
         var ceiling = activeRule.requireActive().ceiling();
-        if (key == null) return new Situation(false, 0, 0, ceiling, ceiling);
+        var reserved = reserved(declarant, key, null);
+        var remainder = Math.max(0L, ceiling - reserved);
+        if (key == null) return new Situation(false, 0, reserved, ceiling, remainder);
         var count = jdbc.queryForObject("select count(*) from app.beneficiary_account where beneficiary_key = ?", Integer.class, key);
-        var reserved = reserved(key, null);
-        return new Situation(true, count == null ? 0 : count, reserved, ceiling, Math.max(0L, ceiling - reserved));
+        return new Situation(true, count == null ? 0 : count, reserved, ceiling, remainder);
     }
 
     @PreAuthorize("hasAuthority('beneficiary.verify')")
@@ -68,30 +69,31 @@ public class BeneficiaryRegistry {
         var identity = key(prime.getDeclarantId());
         if (identity == null) throw new ReportRejected("beneficiary-unverified", 409);
         var ceiling = activeRule.requireActive().ceiling();
-        if (reserved(identity, prime.getId()) + prime.getAmount() > ceiling) {
+        if (reserved(prime.getDeclarantId(), identity, prime.getId()) + prime.getAmount() > ceiling) {
             throw new ReportRejected("beneficiary-ceiling", 409);
         }
     }
 
     public void requireGroupCapacity(String declarant, long additionalAmount) {
-        var identity = key(declarant);
-        if (identity == null) throw new ReportRejected("beneficiary-unverified", 409);
-        if (reserved(identity, null) + additionalAmount > activeRule.requireActive().ceiling()) {
+        // A validated report identifies its declarant. Existing account links extend
+        // the same ceiling to the other accounts of that beneficiary.
+        if (reserved(declarant, key(declarant), null) + additionalAmount > activeRule.requireActive().ceiling()) {
             throw new ReportRejected("beneficiary-ceiling", 409);
         }
     }
 
-    private long reserved(String key, UUID excludedPrime) {
+    private long reserved(String declarant, String key, UUID excludedPrime) {
         var amount = jdbc.queryForObject("""
                 select coalesce(sum(prime.amount), 0)
                 from app.prime prime
-                join app.beneficiary_account account on account.declarant_id = prime.declarant_id
-                where account.beneficiary_key = ? and (?::uuid is null or prime.id <> ?::uuid)
+                left join app.beneficiary_account account on account.declarant_id = prime.declarant_id
+                where (prime.declarant_id = ? or account.beneficiary_key = ?)
+                  and (?::uuid is null or prime.id <> ?::uuid)
                   and (prime.status = 'approved' or exists (
                     select 1 from app.payment_statement_line line
                     join app.payment_attempt attempt on attempt.line_id = line.id
                     where line.prime_id = prime.id and attempt.result = 'paid' and attempt.reference_code not like 'SIM-%'))
-                """, Long.class, key, excludedPrime, excludedPrime);
+                """, Long.class, declarant, key, excludedPrime, excludedPrime);
         return amount == null ? 0 : amount;
     }
 
