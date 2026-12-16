@@ -89,7 +89,7 @@ class DirectRewardPaymentsTest {
         jdbc.update("insert into app.beneficiary_account values ('person','identity','proof',?,now())", actor);
         var page = rewards.list(0, "amount-desc", true);
         assertThat(page.total()).isEqualTo(2);
-        assertThat(page.items().getLast().blocker()).isEqualTo("identity");
+        assertThat(page.items().getLast().blocker()).isNull();
         var group = page.items().getFirst();
         assertThat(group.amount()).isEqualTo(12500);
         assertThat(group.validated()).isEqualTo(2);
@@ -98,7 +98,7 @@ class DirectRewardPaymentsTest {
 
         var overview = new ReadPaymentOverview(jdbc);
         var administration = new ReadAdministrationReports(jdbc);
-        assertThat(overview.read(null, null, null, "ready", 0).totals().ready()).isEqualTo(12500);
+        assertThat(overview.read(null, null, null, "ready", 0).totals().ready()).isEqualTo(16500);
         assertThat(administration.payments(0, first, "to-pay").total()).isOne();
         var third = invoice("person", 5000);
         assertThatThrownBy(() -> pay(group)).hasMessage("reward-group-stale");
@@ -193,8 +193,13 @@ class DirectRewardPaymentsTest {
         var first = invoice("partial", 5000);
         var second = invoice("partial", 7500);
         var last = invoice("partial", 10000);
-        jdbc.update("insert into app.beneficiary_account values ('partial','partial-key','proof',?,now())", actor);
+        // Direct payments use the validated reporter without a second identity record.
+        jdbc.update("update app.report set reporter_user_id='another' where id=?", first);
+        assertThat(group("partial").blocker()).isNotNull();
+        assertThatThrownBy(() -> pay(group("partial"))).hasMessage("reward-group-blocked");
+        jdbc.update("update app.report set reporter_user_id='partial' where id=?", first);
         var initial = group("partial");
+        assertThat(initial.blocker()).isNull();
         assertThat(initial.amounts()).containsExactly(5000,7500,10000);
         assertThat(initial.amount()).isEqualTo(22500);
         for (int invalid : new int[]{0,4}) {
@@ -203,6 +208,8 @@ class DirectRewardPaymentsTest {
                     .hasMessage("reward-group-stale");
         }
         var order = new DirectRewardPayments.Order(initial.version(), "production", "mpesa", 2);
+        jdbc.update("update app.rule_version set ceiling=15000 where active");
+        assertThatThrownBy(() -> pay(initial)).hasMessage("beneficiary-ceiling");
         var receipt = tx.execute(status -> payments.pay(first, order, actor));
         assertThatThrownBy(() -> tx.execute(status -> payments.pay(first, order, actor))).hasMessage("reward-group-stale");
         var transfer = tx.execute(status -> transfers.claimSend(receipt.id()));
@@ -218,12 +225,17 @@ class DirectRewardPaymentsTest {
         assertThat(rewards.reports(last, 0).items()).extracting(DeclarantRewards.Report::id).containsExactly(last);
         assertThat(jdbc.queryForList("select report_id from app.paid_reward where report_id in (?,?,?)",
                 UUID.class, first, second, last)).containsExactlyInAnyOrder(first, second);
+        assertThatThrownBy(() -> pay(remaining)).hasMessage("beneficiary-ceiling");
+        jdbc.update("update app.rule_version set ceiling=22500 where active");
         var rest = pay(remaining);
         assertThat(tx.execute(status -> transfers.claimSend(rest.id()).amount()).intValueExact()).isEqualTo(10000);
         tx.executeWithoutResult(status -> transfers.submitted(rest.id(),
                 new ArakaResult("paid", "approved", "partial-two", false, true)));
         assertThat(rewards.list(0, "recent", true).items()).noneMatch(g -> "partial".equals(g.name()));
         assertThat(rewards.reports(last, 0).total()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from app.beneficiary_account where declarant_id='partial'", Integer.class)).isZero();
+        jdbc.update("insert into app.beneficiary_account values ('partial','common','proof',?,now()), ('other','common','proof',?,now())", actor, actor);
+        assertThatThrownBy(() -> pay(group("other"))).hasMessage("beneficiary-ceiling");
     }
 
     private DeclarantRewards.Group group() {
