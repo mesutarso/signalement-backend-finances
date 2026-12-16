@@ -23,6 +23,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 class FacnoReportSourceTest {
 
+    private static final byte[] PNG = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ZkAAAAASUVORK5CYII=");
+
     private static final String PAGE = """
             {
               "totalCount": 1,
@@ -68,7 +71,7 @@ class FacnoReportSourceTest {
                 .andExpect(header("x-api-key", "test-key"))
                 .andRespond(withSuccess(PAGE, MediaType.APPLICATION_JSON));
         server.expect(requestTo(containsString("/GetImage/image-001")))
-                .andRespond(withSuccess(new byte[] {1, 2, 3},
+                .andRespond(withSuccess(PNG,
                         MediaType.parseMediaType("image/png;source=facno")));
 
         var page = source.read(LocalDate.parse("2026-01-01"), LocalDate.parse("2026-11-01"), 1, 10);
@@ -81,7 +84,7 @@ class FacnoReportSourceTest {
             assertThat(report.photos()).singleElement().satisfies(photo -> {
                 assertThat(photo.externalId()).isEqualTo("image-001");
                 assertThat(photo.contentType()).isEqualTo("image/png");
-                assertThat(photo.content()).containsExactly(1, 2, 3);
+                assertThat(photo.content()).containsExactly(PNG);
             });
         });
         server.verify();
@@ -138,8 +141,25 @@ class FacnoReportSourceTest {
                 .andExpect(header("x-api-key", "test-key"))
                 .andRespond(withSuccess("{\"uid\":\"r1\",\"invoiceProblemImages\":[\"p1\"]}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://facno.test/GetImage/p1"))
-                .andRespond(withSuccess(new byte[]{1,2}, MediaType.IMAGE_JPEG));
-        assertThat(source.fetchPhotos("r1").getFirst().content()).containsExactly(1, 2);
+                .andRespond(withSuccess(PNG, MediaType.APPLICATION_OCTET_STREAM));
+        assertThat(source.fetchPhotos("r1").getFirst().content()).containsExactly(PNG);
+        server.verify();
+    }
+
+    @Test
+    void refusesDisguisedAndOversizedFilesWithoutLosingTheOtherPhotos() {
+        server.expect(requestTo("https://facno.test/GetProblem/r1"))
+                .andRespond(withSuccess("{\"uid\":\"r1\",\"invoiceProblemImages\":[\"p1\",\"p2\",\"p3\"]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://facno.test/GetImage/p1"))
+                .andRespond(withSuccess("<svg>invalid</svg>", MediaType.IMAGE_PNG));
+        server.expect(requestTo("https://facno.test/GetImage/p2"))
+                .andRespond(withSuccess(java.util.Arrays.copyOf(PNG, InvoiceImage.MAX_BYTES + 1), MediaType.IMAGE_PNG));
+        server.expect(requestTo("https://facno.test/GetImage/p3"))
+                .andRespond(withSuccess("data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(PNG), MediaType.TEXT_PLAIN));
+        var photos = source.fetchPhotos("r1");
+        assertThat(photos.get(0).content()).isEmpty();
+        assertThat(photos.get(1).content()).isEmpty();
+        assertThat(photos.get(2).content()).containsExactly(PNG);
         server.verify();
     }
 }

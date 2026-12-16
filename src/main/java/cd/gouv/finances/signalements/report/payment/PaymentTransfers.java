@@ -9,11 +9,17 @@ import cd.gouv.finances.signalements.report.prime.PrimeGuard;
 import cd.gouv.finances.signalements.report.validation.RewardPaymentGuard;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +37,7 @@ public class PaymentTransfers {
     private final ArakaProperties properties;
     private final Clock clock;
     private final PaymentSmsNotifications paymentSms;
+    private final PaymentLimits limits;
 
     public record Transfer(UUID id, UUID lineId, String environment, String reference, String provider, String wallet,
             BigDecimal amount, String state, String code, String transactionId, UUID actorId, Instant startedAt, Instant updatedAt) {
@@ -62,12 +69,16 @@ public class PaymentTransfers {
         if (existing != null) {
             return replay(existing, line, operator, actor);
         }
-        return reserve(statement, line, operator, request, actor, false);
+        return reserve(statement, line, operator, request, actor, false, false);
     }
 
     @Transactional
     public Claim reserveReward(UUID rewardId, RewardOrder order, UUID actor) {
         beneficiaries.lock();
+        return reserveRewardLocked(rewardId, order, actor, false);
+    }
+
+    private Claim reserveRewardLocked(UUID rewardId, RewardOrder order, UUID actor, boolean selection) {
         if (!environment().equals(order.environment())) throw new ReportRejected("payment-environment", 409);
         var statements = jdbc.queryForList("""
                 select statement_id from app.payment_statement_line where id = ? and prime_id = ?
@@ -86,7 +97,55 @@ public class PaymentTransfers {
                 """, UUID.class, order.lineId(), order.environment());
         var latest = attempts.isEmpty() ? null : attempts.getFirst();
         if (!Objects.equals(latest, order.previousTransferId())) throw new ReportRejected("payment-transfer-stale", 409);
-        return reserve(statements.getFirst(), order.lineId(), order.operator(), request, actor, false);
+        return reserve(statements.getFirst(), order.lineId(), order.operator(), request, actor, false, selection);
+    }
+
+    public record Selection(UUID rewardId, RewardOrder order) { }
+
+    private record SavedSelection(UUID actor, String fingerprint) { }
+
+    @Transactional
+    public List<Claim> reserveSelection(UUID requestId, List<Selection> selection, UUID actor) {
+        beneficiaries.lock();
+        if (selection.isEmpty() || selection.stream().map(Selection::rewardId).distinct().count() != selection.size()) {
+            throw new ReportRejected("payment-line", 400);
+        }
+        var fingerprint = selectionFingerprint(selection);
+        var saved = jdbc.query("select actor_id, fingerprint from app.reward_payment_selection where id = ?",
+                (row, index) -> new SavedSelection(row.getObject(1, UUID.class), row.getString(2)), requestId);
+        if (!saved.isEmpty()) {
+            var existing = saved.getFirst();
+            if (!actor.equals(existing.actor()) || !fingerprint.equals(existing.fingerprint())) {
+                throw new ReportRejected("payment-request-conflict", 409);
+            }
+            var transfers = jdbc.query("select * from app.payment_transfer where reward_selection_id = ?",
+                    PaymentTransfers::map, requestId);
+            Map<UUID, Transfer> byLine = transfers.stream().collect(Collectors.toMap(Transfer::lineId, Function.identity()));
+            return selection.stream().map(item -> new Claim(byLine.get(item.order().lineId()), false)).toList();
+        }
+        // The whole selection commits before any worker can dispatch one of its lines.
+        var claims = selection.stream().map(item -> reserveRewardLocked(item.rewardId(), item.order(), actor, true)).toList();
+        if (claims.stream().anyMatch(claim -> !claim.created())) {
+            throw new ReportRejected("payment-request-conflict", 409);
+        }
+        if (!properties.sandbox()) {
+            limits.checkReservedSelection(claims.stream().map(c -> c.transfer().amount()).reduce(BigDecimal.ZERO, BigDecimal::add));
+        }
+        jdbc.update("insert into app.reward_payment_selection (id, actor_id, fingerprint) values (?, ?, ?)",
+                requestId, actor, fingerprint);
+        for (var claim : claims) {
+            jdbc.update("update app.payment_transfer set reward_selection_id = ? where id = ?", requestId, claim.transfer().id());
+        }
+        return claims;
+    }
+
+    private static String selectionFingerprint(List<Selection> selection) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(selection.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private Claim replay(Transfer existing, UUID line, String operator, UUID actor) {
@@ -98,13 +157,15 @@ public class PaymentTransfers {
         return new Claim(existing, false);
     }
 
-    private Claim reserve(UUID statement, UUID line, String operator, UUID request, UUID actor, boolean exceptional) {
+    private Claim reserve(UUID statement, UUID line, String operator, UUID request, UUID actor, boolean exceptional, boolean selection) {
         var source = source(statement, line);
         if (source.exceptional() != exceptional) throw new ReportRejected("exception-payment-route", 409);
         requireEligible(source, actor, null);
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select 1 from app.payment_transfer where line_id = ? and environment = ? and state <> 'failed')
                 """, Boolean.class, line, environment()))) throw new ReportRejected("payment-transfer-busy", 409);
+        // Exceptional orders already occupy the budget via their queued items.
+        if (!exceptional && !selection && !properties.sandbox()) limits.reserve(source.amount());
         return insert(line, source.amount(), source.phone(), operator, request, actor);
     }
 
@@ -172,7 +233,7 @@ public class PaymentTransfers {
         if (queue.isEmpty()) return null;
         var order = queue.getFirst();
         try {
-            var claim = reserve(order.statement(), order.line(), order.provider(), id, order.actor(), true);
+            var claim = reserve(order.statement(), order.line(), order.provider(), id, order.actor(), true, false);
             jdbc.update("update app.exception_payment_item set state = 'submitted' where id = ?", id);
             return claim;
         } catch (ReportRejected rejected) {
@@ -243,7 +304,7 @@ public class PaymentTransfers {
             }
         }
         var claimed = jdbc.update("""
-                update app.payment_transfer set state = 'submitting', code = 'submitting',
+                update app.payment_transfer set state = 'submitting', code = 'submitting', dispatched_at = clock_timestamp(),
                     updated_at = current_timestamp, next_check_at = current_timestamp + interval '90 seconds'
                 where id = ? and state = 'queued' and next_check_at <= current_timestamp
                 """, id);

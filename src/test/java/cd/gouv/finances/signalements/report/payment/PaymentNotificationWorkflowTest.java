@@ -79,7 +79,7 @@ class PaymentNotificationWorkflowTest {
         var inbox = new ArakaNotifications(new ArakaWebhookProperties(URI.create("https://fixture.invalid/notification"), SECRET),
                 production, jdbc, new ObjectMapper(), clock);
         var registry = new BeneficiaryRegistry(jdbc, null, null, clock);
-        var store = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry), new PrimeGuard(jdbc), production, clock, sms);
+        var store = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry), new PrimeGuard(jdbc), production, clock, sms, new PaymentLimits(jdbc, registry));
         var proxy = new ProxyFactory(store);
         proxy.setProxyTargetClass(true);
         var advice = new TransactionInterceptor();
@@ -112,6 +112,16 @@ class PaymentNotificationWorkflowTest {
         var body = notification(sent.reference(), "TXN-FIRST", 5000);
         var nonce = UUID.randomUUID().toString().replace("-", "");
         var now = Long.toString(clock.instant().getEpochSecond());
+        var probe = ("{\"probe\":\"" + nonce + "\"}").getBytes(StandardCharsets.UTF_8);
+        var overlap = new ArakaWebhookProperties(null, "new-fixture-key", SECRET, clock.instant().plusSeconds(60));
+        var rotating = new ArakaNotifications(overlap, production, jdbc, new ObjectMapper(), clock);
+        assertThat(rotating.receive(probe, sign(probe), now, nonce)).isEqualTo(HttpStatus.NO_CONTENT);
+        var expired = new ArakaNotifications(overlap, production, jdbc, new ObjectMapper(),
+                Clock.offset(clock, java.time.Duration.ofSeconds(60)));
+        assertThat(expired.receive(probe, sign(probe), now, nonce)).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(inbox.receive(probe, "invalid", now, nonce)).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(inbox.receive(probe, sign(probe), now, nonce)).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(inbox.due()).isEmpty();
         assertThat(inbox.receive(body, "invalid", now, nonce)).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(inbox.receive(body, sign(body), Long.toString(clock.instant().getEpochSecond() - 301), nonce))
                 .isEqualTo(HttpStatus.UNAUTHORIZED);

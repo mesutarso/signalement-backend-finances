@@ -46,6 +46,7 @@ public class ExceptionalPaymentBatches {
     private final AuditEntryRepository audit;
     private final ArakaProperties araka;
     private final PaymentSmsNotifications paymentSms;
+    private final PaymentLimits limits;
     private final Clock clock;
 
     public record Order(@NotNull UUID id, UUID lineId, UUID previousTransferId, @Positive int amount,
@@ -87,6 +88,7 @@ public class ExceptionalPaymentBatches {
                 insert into app.exception_payment_batch (id, actor_id, reason, environment, fingerprint)
                 values (?, ?, ?, ?, ?)
                 """, request.requestId(), actor, reason, request.environment(), fingerprint);
+        boolean checked = false;
         UUID statement = null;
         for (var order : orders) {
             var candidate = reports.candidate(order.id());
@@ -99,6 +101,10 @@ public class ExceptionalPaymentBatches {
                 throw new ReportRejected("payment-recipient-blocked", 400);
             }
             if (candidate.amount() > 999_999) throw new ReportRejected("payment-amount", 400);
+            if (!checked && !araka.sandbox()) {
+                limits.reserve(java.math.BigDecimal.valueOf(orders.stream().mapToLong(Order::amount).sum()));
+                checked = true;
+            }
             var prime = primes.findById(candidate.primeId()).orElseThrow(() -> new ReportRejected("exception-stale", 409));
             if (Prime.PROPOSED.equals(prime.getStatus())) approve(prime, actor, now);
             var line = candidate.lineId();

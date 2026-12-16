@@ -43,8 +43,9 @@ public class RewardController {
     @GetMapping("/api/rewards")
     @Operation(summary = "Lists per-report rewards without starting a payment")
     public RewardPageResponse list(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "recent") String sort,
             @AuthenticationPrincipal AccountUserDetails account) {
-        return readRewardsQuery.execute(page, account.getAccountId(), !account.hasPermission("reward.read"));
+        return readRewardsQuery.execute(page, account.getAccountId(), !account.hasPermission("reward.read"), sort);
     }
 
     @PostMapping("/api/rewards/{id}/reviews")

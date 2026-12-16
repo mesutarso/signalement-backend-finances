@@ -179,6 +179,9 @@ public class ReportController {
     public ResponseEntity<byte[]> photo(@PathVariable UUID id, @PathVariable UUID photoId) {
         var file = readReportPhotoQuery.execute(id, photoId);
         return ResponseEntity.ok()
+                .header("Cache-Control", "private, no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .contentType(MediaType.parseMediaType(file.contentType()))
                 .body(file.content());
     }

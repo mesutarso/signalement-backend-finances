@@ -15,7 +15,6 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -156,8 +155,17 @@ public class FacnoReportSource implements ReportSource {
                         if (status.isError()) {
                             throw new ReportRejected("source", 502);
                         }
-                        var body = response.bodyTo(byte[].class);
-                        return photo(uid, response.getHeaders().getContentType(), body == null ? new byte[0] : body);
+                        var input = response.getBody();
+                        var first = input.read();
+                        if (first < 0) return missingPhoto(uid);
+                        int limit = first == 'd' ? ((InvoiceImage.MAX_BYTES + 2) / 3) * 4 + 128 : InvoiceImage.MAX_BYTES;
+                        if (response.getHeaders().getContentLength() > limit) return missingPhoto(uid);
+                        var tail = input.readNBytes(limit);
+                        if (tail.length >= limit) return missingPhoto(uid);
+                        var body = new byte[tail.length + 1];
+                        body[0] = (byte) first;
+                        System.arraycopy(tail, 0, body, 1, tail.length);
+                        return photo(uid, response.getHeaders().getContentType(), body);
                     });
         } catch (InvalidMediaTypeException exception) {
             return missingPhoto(uid);
@@ -267,13 +275,10 @@ public class FacnoReportSource implements ReportSource {
     }
 
     private static SourcedPhoto downloadedPhoto(String uid, MediaType type, byte[] content) {
-        if (type == null || MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(type)) {
-            return new SourcedPhoto(uid, MediaType.APPLICATION_OCTET_STREAM_VALUE, content);
-        }
-        var mime = (type.getType() + "/" + type.getSubtype()).toLowerCase(Locale.ROOT);
-        if (!mime.startsWith("image/") || type.isWildcardSubtype() || mime.length() > MAX_PHOTO_CONTENT_TYPE_LENGTH) {
-            return missingPhoto(uid);
-        }
+        if (content.length > InvoiceImage.MAX_BYTES) return missingPhoto(uid);
+        var mime = InvoiceImage.type(content);
+        if (mime == null || (type != null && !MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(type)
+                && !type.getType().equalsIgnoreCase("image"))) return missingPhoto(uid);
         return new SourcedPhoto(uid, mime, content);
     }
 

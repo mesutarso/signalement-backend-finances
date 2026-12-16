@@ -19,6 +19,26 @@ public class AccountSessionFilter extends OncePerRequestFilter {
         this.userDetailsService = userDetailsService;
     }
 
+    private static final String LAST_ACTIVITY = AccountSessionFilter.class.getName() + ".activity";
+    private static final long IDLE_MS = java.time.Duration.ofMinutes(30).toMillis();
+    private static final long MAX_MS = java.time.Duration.ofHours(2).toMillis();
+
+    private boolean withinSessionLimit(HttpServletRequest request, AccountUserDetails principal) {
+        var session = request.getSession(false);
+        if (session == null || !principal.hasPermission("payment.read")) return true;
+        var now = System.currentTimeMillis();
+        var created = session.getCreationTime();
+        var last = session.getAttribute(LAST_ACTIVITY) instanceof Long value ? value : created;
+        if (now - created >= MAX_MS || now - last >= IDLE_MS) return false;
+        session.setMaxInactiveInterval((int) (IDLE_MS / 1000));
+        // Background polling must not extend the financial session.
+        switch (request.getRequestURI().substring(request.getContextPath().length())) {
+            case "/api/auth", "/api/auth/csrf", "/api/report-updates", "/api/payment-transfers/webhook-health" -> { }
+            default -> session.setAttribute(LAST_ACTIVITY, now);
+        }
+        return true;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
@@ -27,7 +47,7 @@ public class AccountSessionFilter extends OncePerRequestFilter {
             boolean valid;
             try {
                 var current = userDetailsService.loadUserByUsername(principal.getUsername());
-                valid = current.isEnabled() && current.isAccountNonLocked()
+                valid = withinSessionLimit(request, principal) && current.isEnabled() && current.isAccountNonLocked()
                         && current.getUsername().equals(principal.getUsername())
                         && current.getPassword().equals(principal.getPassword())
                         && current instanceof AccountUserDetails currentAccount

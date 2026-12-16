@@ -71,6 +71,8 @@ app:
       webhook:
         url: ${ARAKA_NOTIFICATION_URL:}
         secret: ${ARAKA_WEBHOOK_SECRET:}
+        previous-secret: ${ARAKA_WEBHOOK_PREVIOUS_SECRET:}
+        previous-until: ${ARAKA_WEBHOOK_PREVIOUS_UNTIL:}
   sms:
     unikron:
       endpoint: ${UNIKRON_ENDPOINT:}

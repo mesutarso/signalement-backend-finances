@@ -123,7 +123,7 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.GET, "/api/rewards").hasAnyAuthority("reward.read", "payment.execute");
                     requests.requestMatchers(HttpMethod.GET, "/api/payout-numbers", "/api/beneficiaries").hasAuthority("reward.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/payment-statements", "/api/payment-statements/**", "/api/payment-transfers").hasAuthority("payment.read");
-                    requests.requestMatchers(HttpMethod.GET, "/api/payment-transfers/journal", "/api/payment-transfers/journal/history").hasAuthority("payment.read");
+                    requests.requestMatchers(HttpMethod.GET, "/api/payment-transfers/journal", "/api/payment-transfers/journal/history", "/api/payment-transfers/journal/batch", "/api/payment-transfers/overview", "/api/payment-transfers/webhook-health").hasAuthority("payment.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/payment-samples", "/api/payment-samples/**").hasAuthority("sample.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/draws").hasAuthority("draw.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/reexaminations").hasAuthority("reexam.read");
@@ -143,7 +143,7 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.POST, "/api/declarant-messages/*/deliveries").hasAuthority("message.send");
                     requests.requestMatchers(HttpMethod.POST, "/api/document-models").hasAuthority("template.write");
                     requests.requestMatchers(HttpMethod.POST, "/api/rewards/*/reviews").hasAuthority("reward.approve");
-                    requests.requestMatchers(HttpMethod.POST, "/api/rewards/*/transfers").hasAuthority("payment.execute");
+                    requests.requestMatchers(HttpMethod.POST, "/api/rewards/*/transfers", "/api/rewards/transfers").hasAuthority("payment.execute");
                     requests.requestMatchers(HttpMethod.POST, "/api/beneficiaries").hasAuthority("beneficiary.verify");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-statements").hasAuthority("payment.prepare");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-statements/*/controls").hasAuthority("payment.control");
@@ -152,6 +152,7 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-statements/*/transfers", "/api/payment-statements/*/attempts").hasAuthority("payment.execute");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-transfers/*/checks").hasAuthority("payment.check");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-transfers/*/retry").hasAuthority("payment.execute");
+                    requests.requestMatchers(HttpMethod.POST, "/api/payment-transfers/limits").hasRole("ADMINISTRATOR");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-transfers/tests").hasAuthority("payment.test");
                     requests.requestMatchers(HttpMethod.POST, "/api/payment-samples", "/api/payment-samples/lines/*/reviews").hasAuthority("sample.review");
                     requests.requestMatchers(HttpMethod.POST, "/api/draw-tickets", "/api/draws", "/api/draws/*/publications", "/api/draws/prizes/*/handover").hasAuthority("draw.manage");

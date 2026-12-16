@@ -28,7 +28,7 @@ public class ReadPaymentJournal {
             with attempts as (
                 select t.id, l.prime_id, l.statement_id, s.reference_code as statement_reference,
                     t.reference, t.transaction_id, t.provider, t.amount, t.state, t.code,
-                    t.started_at, t.updated_at, t.last_checked_at, t.provider_reason,
+                    t.started_at, t.updated_at, t.last_checked_at, t.provider_reason, t.reward_selection_id,
                     case when t.environment='production' then (select m.status from app.payment_sms m
                         where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='ready') end as ready_sms,
                     case when t.environment='production' then (select m.status from app.payment_sms m
@@ -47,15 +47,37 @@ public class ReadPaymentJournal {
     private final JdbcTemplate jdbc;
     private final ArakaProperties properties;
     private final PaymentBalanceMonitor balance;
+    private final PaymentLimits limits;
+    public record Health(Instant checkedAt, Instant lastSuccess, Instant interruptedAt, int failures,
+            boolean stale, long unconfirmed, boolean enabled) { }
+
+    public Health health() {
+        return jdbc.queryForObject("""
+                select checked_at, last_success, interrupted_at, failures,
+                    checked_at is null or checked_at < current_timestamp - interval '4 minutes' as stale,
+                    (select count(*) from app.payment_transfer t
+                      where t.environment='production' and t.state in ('submitting','pending','unknown')
+                        and coalesce(t.dispatched_at,t.started_at) < current_timestamp - interval '15 minutes'
+                        and not exists (select 1 from app.araka_notification n where n.transfer_id=t.id)) as missing
+                from app.webhook_health where name='araka'
+                """, (row,index) -> new Health(instant(row,"checked_at"), instant(row,"last_success"),
+                        instant(row,"interrupted_at"), row.getInt("failures"), row.getBoolean("stale"),
+                        row.getLong("missing"), !properties.sandbox() && properties.liveEnabled()));
+    }
+
+    private static Instant instant(ResultSet row, String key) throws SQLException {
+        var stamp = row.getTimestamp(key);
+        return stamp == null ? null : stamp.toInstant();
+    }
 
     public record Counts(long paid, long failed, long pending, long unknown) { }
     public record Entry(UUID id, UUID rewardId, UUID statementId, String statementReference, String reference,
                         String transactionId, String provider, BigDecimal amount, String state, String code,
                         Instant startedAt, Instant updatedAt, Instant lastCheckedAt, String providerReason,
-                        String readySms, String paidSms, boolean retryable) { }
+                        String readySms, String paidSms, boolean retryable, UUID batchId) { }
     public record OperatorAmounts(String operator, BigDecimal paid, BigDecimal pending, BigDecimal refused, BigDecimal uncertain) { }
     public record Monitoring(List<OperatorAmounts> operators, long overdueTransfers, long smsIssues,
-            BigDecimal dueAmount, PaymentBalanceMonitor.Snapshot balance) { }
+            BigDecimal dueAmount, PaymentBalanceMonitor.Snapshot balance, PaymentLimits.Budget budget, Health webhook) { }
     public record Journal(String environment, String activeEnvironment, boolean configured, Counts counts, Page<Entry> entries,
             Monitoring monitoring) { }
 
@@ -108,12 +130,18 @@ public class ReadPaymentJournal {
                 join app.payment_statement s on s.id=l.statement_id where s.status='authorized' and not l.released
                   and not exists(select 1 from app.payment_attempt a where a.line_id=l.id and a.result='paid')
                 """, BigDecimal.class) : null;
-        return new Monitoring(operators, overdue, smsIssues, due, environment.equals(environment(null)) ? balance.current() : null);
+        return new Monitoring(operators, overdue, smsIssues, due, environment.equals(environment(null)) ? balance.current() : null,
+                production ? limits.budget() : null, production ? health() : null);
     }
 
     public List<Entry> history(String environment, UUID rewardId) {
         return jdbc.query(SOURCE + "select * from attempts where prime_id=? order by started_at desc, id desc",
                 ReadPaymentJournal::entry, environment(environment), rewardId);
+    }
+
+    public List<Entry> batch(String environment, UUID id) {
+        return jdbc.query(SOURCE + "select * from attempts where reward_selection_id=? order by started_at, id",
+                ReadPaymentJournal::entry, environment(environment), id);
     }
 
     private String environment(String requested) {
@@ -129,6 +157,7 @@ public class ReadPaymentJournal {
                 row.getString("transaction_id"), row.getString("provider"), row.getBigDecimal("amount"), row.getString("state"),
                 row.getString("code"), row.getTimestamp("started_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
                 checkedAt == null ? null : checkedAt.toInstant(), row.getString("provider_reason"),
-                row.getString("ready_sms"), row.getString("paid_sms"), row.getBoolean("retryable"));
+                row.getString("ready_sms"), row.getString("paid_sms"), row.getBoolean("retryable"),
+                row.getObject("reward_selection_id", UUID.class));
     }
 }

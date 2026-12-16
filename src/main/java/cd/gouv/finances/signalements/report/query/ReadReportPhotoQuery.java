@@ -3,6 +3,7 @@ package cd.gouv.finances.signalements.report.query;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.dto.PhotoFile;
 import cd.gouv.finances.signalements.report.repository.ReportPhotoRepository;
+import cd.gouv.finances.signalements.report.source.InvoiceImage;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -20,6 +21,9 @@ public class ReadReportPhotoQuery {
     public PhotoFile execute(UUID reportId, UUID photoId) {
         var photo = reportPhotoRepository.findByReportAndId(reportId, photoId)
                 .orElseThrow(() -> new ReportRejected("photo-absent", 404));
-        return new PhotoFile(photo.getContentType(), photo.getContent());
+        var content = photo.getContent();
+        var type = InvoiceImage.type(content);
+        if (type == null) throw new ReportRejected("photo-absent", 404);
+        return new PhotoFile(type, content);
     }
 }
