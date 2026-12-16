@@ -89,6 +89,7 @@ public class ReadAdministrationReports {
             case "reports" -> "total desc, report_id";
             case "rewards" -> "validated_reward_amount desc, total desc, report_id";
             case "paid" -> "paid_amount desc, total desc, report_id";
+            case "paid-asc" -> "paid_amount asc, total desc, report_id";
             case "outstanding" -> "outstanding_amount desc, total desc, report_id";
             default -> throw new ReportRejected("validation", 400);
         };
