@@ -31,8 +31,9 @@ public class AdministrationReportsController {
     }
 
     @GetMapping("/api/declarants/overview")
-    public Page<Declarant> declarants(@RequestParam(defaultValue = "0") int page) {
-        return query.declarants(page);
+    public Page<Declarant> declarants(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "reports") String sort) {
+        return query.declarants(page, sort);
     }
 
     @GetMapping("/api/taxpayers/overview")

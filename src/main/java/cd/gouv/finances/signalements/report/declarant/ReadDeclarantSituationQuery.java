@@ -2,6 +2,7 @@ package cd.gouv.finances.signalements.report.declarant;
 
 import cd.gouv.finances.signalements.report.ReportReference;
 import cd.gouv.finances.signalements.report.dto.DeclarantSituationResponse;
+import cd.gouv.finances.signalements.report.payment.RewardPaymentAmounts;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import cd.gouv.finances.signalements.report.rule.ActiveRule;
 import java.time.LocalDateTime;
@@ -44,13 +45,6 @@ public class ReadDeclarantSituationQuery {
         var primeAmount = sum("""
                 select coalesce(sum(amount), 0) from app.prime prime where %s and status <> 'withdrawn'
                 """.formatted(rewardFilter), scope);
-        var paidAmount = sum("""
-                select coalesce(sum(line.amount), 0)
-                from app.payment_attempt attempt
-                join app.payment_statement_line line on line.id = attempt.line_id
-                join app.prime prime on prime.id = line.prime_id
-                where attempt.result = 'paid' and attempt.reference_code not like 'SIM-%%' and %s
-                """.formatted(rewardFilter), scope);
         var approved = count("""
                 select count(*) from app.prime prime where %s and status = 'approved'
                 """.formatted(rewardFilter), scope) > 0;
@@ -78,13 +72,14 @@ public class ReadDeclarantSituationQuery {
                 primeAmount,
                 totals.validated(),
                 totals.rewardAmount(),
-                paidAmount,
+                totals.paid(),
+                totals.outstanding(),
                 rule.ceiling(),
                 Math.max(rule.ceiling() - primeAmount, 0),
                 tickets,
                 lots,
                 approved,
-                paidAmount > 0,
+                totals.paid() > 0,
                 declarant != null,
                 identity,
                 totals.rejected(),
@@ -124,14 +119,19 @@ public class ReadDeclarantSituationQuery {
                     count(*) filter (where outcome = 'rejected') as rejected_count,
                     count(*) filter (where outcome = 'duplicate') as duplicate_count,
                     count(*) filter (where outcome = 'pending') as pending_count,
-                    coalesce(sum(reward.amount) filter (where outcome = 'validated'), 0) as reward_amount
+                    coalesce(sum(reward.amount) filter (where outcome = 'validated' and reward.status <> 'withdrawn'), 0) as reward_amount,
+                    coalesce(sum(finance.paid), 0) as paid_amount,
+                    coalesce(sum(finance.outstanding), 0) as outstanding_amount
                 from reports report
-                left join app.prime reward on reward.report_id = report.id and reward.status <> 'withdrawn'
-                where %s
-                """.formatted(filter),
+                left join app.prime reward on reward.report_id = report.id
+                left join (
+                """ + RewardPaymentAmounts.PER_REWARD + """
+                ) finance on finance.reward_id = reward.id
+                where
+                """ + filter,
                 (row, number) -> new ValidationTotals(row.getLong("total"), row.getLong("validated_count"),
                         row.getLong("rejected_count"), row.getLong("duplicate_count"), row.getLong("pending_count"),
-                        row.getLong("reward_amount")), scope);
+                        row.getLong("reward_amount"), row.getLong("paid_amount"), row.getLong("outstanding_amount")), scope);
     }
 
     private DeclarantSituationResponse.Identity identity(String filter, Object scope) {
@@ -149,7 +149,7 @@ public class ReadDeclarantSituationQuery {
     }
 
     private record ValidationTotals(long total, long validated, long rejected, long duplicates, long pending,
-                                    long rewardAmount) { }
+                                    long rewardAmount, long paid, long outstanding) { }
 
     private int sum(String sql, Object... arguments) {
         var value = jdbc.queryForObject(sql, Long.class, arguments);

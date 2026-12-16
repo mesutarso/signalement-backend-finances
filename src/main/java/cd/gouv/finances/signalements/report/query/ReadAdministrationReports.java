@@ -1,6 +1,7 @@
 package cd.gouv.finances.signalements.report.query;
 
 import cd.gouv.finances.signalements.report.ReportRejected;
+import cd.gouv.finances.signalements.report.payment.RewardPaymentAmounts;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -64,7 +65,8 @@ public class ReadAdministrationReports {
 
     public record Page<T>(List<T> items, int page, int size, long total) { }
     public record Declarant(UUID reportId, String reference, String name, boolean identified,
-                            long total, long validated, long validatedRewardAmount, long rejected, long duplicates, long pending) { }
+                            long total, long validated, long validatedRewardAmount, long paidAmount,
+                            long outstandingAmount, long rejected, long duplicates, long pending) { }
     public record Company(String taxId, String name, long total, long validated, long rejected,
                           long pending, long duplicates, Boolean registryVerified) { }
     public record CompanyReport(UUID id, String title, LocalDateTime reportedAt, String outcome) { }
@@ -82,7 +84,14 @@ public class ReadAdministrationReports {
     }
 
     @PreAuthorize("hasRole('ADMINISTRATOR')")
-    public Page<Declarant> declarants(int page) {
+    public Page<Declarant> declarants(int page, String sort) {
+        var order = switch (sort) {
+            case "reports" -> "total desc, report_id";
+            case "rewards" -> "validated_reward_amount desc, total desc, report_id";
+            case "paid" -> "paid_amount desc, total desc, report_id";
+            case "outstanding" -> "outstanding_amount desc, total desc, report_id";
+            default -> throw new ReportRejected("validation", 400);
+        };
         var grouped = REPORTS_WITH_OUTCOME + """
                 , grouped as (
                     select (array_agg(reports.id order by reported_at desc nulls last, reports.id desc))[1] as report_id,
@@ -91,20 +100,26 @@ public class ReadAdministrationReports {
                             filter (where nullif(btrim(reporter_name), '') is not null))[1] as name,
                         nullif(btrim(reporter_user_id), '') is not null as identified,
                         count(*) as total, count(*) filter (where outcome = 'validated') as validated,
-                        coalesce(sum(reward.amount) filter (where outcome = 'validated'), 0) as validated_reward_amount,
+                        coalesce(sum(reward.amount) filter (where outcome = 'validated' and reward.status <> 'withdrawn'), 0) as validated_reward_amount,
+                        coalesce(sum(finance.paid), 0) as paid_amount,
+                        coalesce(sum(finance.outstanding), 0) as outstanding_amount,
                         count(*) filter (where outcome = 'rejected') as rejected,
                         count(*) filter (where outcome = 'duplicate') as duplicates,
                         count(*) filter (where outcome = 'pending') as pending
                     from reports
-                    left join app.prime reward on reward.report_id = reports.id and reward.status <> 'withdrawn'
+                    left join app.prime reward on reward.report_id = reports.id
+                    left join (
+                """ + RewardPaymentAmounts.PER_REWARD + """
+                    ) finance on finance.reward_id = reward.id
                     group by nullif(btrim(reporter_user_id), ''),
                         case when nullif(btrim(reporter_user_id), '') is null then reports.id end
                 )
                 """;
-        return page(grouped, "grouped", "total desc, report_id", page, (r, n) -> new Declarant(
+        return page(grouped, "grouped", order, page, (r, n) -> new Declarant(
                 r.getObject("report_id", UUID.class), r.getString("reference"), r.getString("name"), r.getBoolean("identified"),
                 r.getLong("total"), r.getLong("validated"), r.getLong("validated_reward_amount"),
-                r.getLong("rejected"), r.getLong("duplicates"), r.getLong("pending")));
+                r.getLong("paid_amount"), r.getLong("outstanding_amount"), r.getLong("rejected"),
+                r.getLong("duplicates"), r.getLong("pending")));
     }
 
     @PreAuthorize("hasRole('ADMINISTRATOR')")

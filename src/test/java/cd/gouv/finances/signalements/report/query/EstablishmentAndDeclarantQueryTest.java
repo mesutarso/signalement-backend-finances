@@ -207,7 +207,9 @@ class EstablishmentAndDeclarantQueryTest {
         reward(jdbc, second, "account", 7500, "approved");
         reward(jdbc, rejected, "account", 9000, "approved");
         reward(jdbc, historical, "account", 11000, "withdrawn");
-        reward(jdbc, unidentified, "report:" + unidentified, 4000, "proposed");
+        reward(jdbc, unidentified, "report:" + unidentified, 6000, "proposed");
+        recordedPayment(jdbc, first, "SIM-MPESA-DECL");
+        recordedPayment(jdbc, second, "FC-DECL-PAID");
         jdbc.update("""
                 insert into app.qualification (id, report_id, decision, finding, proof, justification, seller_name, seller_tax_id, actor_id, recorded_at)
                 values (?, ?, 'confirm', 'non-normalized', 'photo', 'Constat historique', 'Entreprise A', 'ab-01', ?, now())
@@ -246,10 +248,16 @@ class EstablishmentAndDeclarantQueryTest {
                 .extracting(ReadAdministrationReports.CompanyReport::id).containsExactly(second);
         assertThat(overview.companyDetails("ab-02", null, 0).reports().total()).isZero();
 
-        var declarant = overview.declarants(0).items().getFirst();
+        var declarant = overview.declarants(0, "reports").items().getFirst();
         assertThat(declarant.total()).isEqualTo(4);
         assertThat(declarant.validated()).isEqualTo(3);
         assertThat(declarant.validatedRewardAmount()).isEqualTo(12_500);
+        assertThat(declarant.paidAmount()).isEqualTo(7500);
+        assertThat(declarant.outstandingAmount()).isEqualTo(5000);
+        assertThat(overview.declarants(0, "rewards").items().getFirst()).isEqualTo(declarant);
+        assertThat(overview.declarants(0, "paid").items().getFirst()).isEqualTo(declarant);
+        assertThat(overview.declarants(0, "outstanding").items().getFirst().reportId()).isEqualTo(unidentified);
+        assertThatThrownBy(() -> overview.declarants(0, "invalid")).isInstanceOf(ReportRejected.class);
 
         var situations = new ReadDeclarantSituationQuery(jdbc, new ReportReference(jdbc), new ActiveRule(jdbc));
         var situation = situations.execute("VAL-01", 0, false);
@@ -257,10 +265,13 @@ class EstablishmentAndDeclarantQueryTest {
         assertThat(situations.execute("id:" + selectedId, 0, false)).isEqualTo(situation);
         assertThat(situation.validatedCount()).isEqualTo(declarant.validated());
         assertThat(situation.validatedRewardAmount()).isEqualTo(declarant.validatedRewardAmount());
+        assertThat(situation.paidAmount()).isEqualTo(declarant.paidAmount());
+        assertThat(situation.outstandingAmount()).isEqualTo(declarant.outstandingAmount());
         assertThat(situation.reports()).anyMatch(item -> item.id().equals(first) && item.status().equals("confirmed"));
         var anonymous = situations.execute("ANON-01", 0, false);
-        assertThat(anonymous.validatedRewardAmount()).isEqualTo(4000);
-        assertThat(anonymous.rewardAmount()).isEqualTo(4000);
+        assertThat(anonymous.validatedRewardAmount()).isEqualTo(6000);
+        assertThat(anonymous.rewardAmount()).isEqualTo(6000);
+        assertThat(anonymous.outstandingAmount()).isEqualTo(6000);
         assertThat(situations.execute("ANON-02", 0, false).validatedRewardAmount()).isZero();
     }
 
@@ -345,6 +356,25 @@ class EstablishmentAndDeclarantQueryTest {
                 values (?, ?, 'test', ?, current_date, current_timestamp, 'Recette', 'Données fictives', now(), ?, ?)
                 """, id, reference, reference, reporter, state);
         return id;
+    }
+
+    private static void recordedPayment(JdbcTemplate jdbc, UUID report, String reference) {
+        var statement = UUID.randomUUID();
+        var line = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        jdbc.update("""
+                insert into app.payment_statement (id, reference_code, status, prepared_by, prepared_at,
+                    controlled_at, visaed_at, authorized_at, authorized_by, due_on)
+                values (?, ?, 'authorized', ?, now(), now(), now(), now(), ?, current_date)
+                """, statement, reference, actor, UUID.randomUUID());
+        jdbc.update("""
+                insert into app.payment_statement_line (id, statement_id, prime_id, threshold, amount, phone, released)
+                select ?, ?, id, 0, amount, '0810000001', false from app.prime where report_id = ?
+                """, line, statement, report);
+        jdbc.update("""
+                insert into app.payment_attempt (id, statement_id, line_id, operator, result, reference_code, actor_id, recorded_at)
+                values (?, ?, ?, 'm-pesa', 'paid', ?, ?, now())
+                """, UUID.randomUUID(), statement, line, reference, actor);
     }
 
     private static void reward(JdbcTemplate jdbc, UUID report, String declarant, int amount, String status) {

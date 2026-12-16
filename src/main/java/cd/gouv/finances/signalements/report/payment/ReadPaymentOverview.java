@@ -24,13 +24,13 @@ public class ReadPaymentOverview {
     private static final Set<String> STATES = Set.of("paid", "outstanding", "ready", "pending", "uncertain", "blocked");
     private static final String SOURCE = """
             with obligations as (
-                select p.id, p.report_id, r.reference_code, p.amount, coalesce(paid.amount, 0) as paid,
+                select p.id, p.report_id, r.reference_code, p.amount, finance.paid, finance.outstanding,
                     case when s.exceptional or exists (select 1 from app.qualification q
                         where q.report_id = r.id and q.finding = 'exceptional-validation')
                          then 'exception' else 'standard' end as regime,
                     case
                         when r.validation_state <> 'validated' or p.status = 'withdrawn' then 'closed'
-                        when coalesce(paid.amount, 0) >= p.amount then 'paid'
+                        when finance.outstanding = 0 then 'paid'
                         when t.state = 'unknown' then 'uncertain'
                         when t.state in ('queued', 'submitting', 'pending') or exists (
                             select 1 from app.exception_payment_item i join app.exception_payment_batch b on b.id = i.batch_id
@@ -53,11 +53,9 @@ public class ReadPaymentOverview {
                 left join app.payout_number n on n.declarant_id = p.declarant_id
                 left join app.payment_statement_line l on l.prime_id = p.id and not l.released
                 left join app.payment_statement s on s.id = l.statement_id
-                left join lateral (
-                    select sum(pl.amount) as amount
-                    from app.payment_statement_line pl join app.payment_attempt pa on pa.line_id = pl.id
-                    where pl.prime_id = p.id and pa.result = 'paid' and pa.reference_code not like 'SIM-%'
-                ) paid on true
+                join (
+            """ + RewardPaymentAmounts.PER_REWARD + """
+                ) finance on finance.reward_id = p.id
                 left join lateral (
                     select pt.state from app.payment_transfer pt
                     join app.payment_statement_line pl on pl.id = pt.line_id
@@ -69,9 +67,7 @@ public class ReadPaymentOverview {
                 where (r.reported_at >= ?::date or ?::date is null)
                   and (r.reported_at < (?::date + 1) or ?::date is null)
             ), amounts as (
-                select *, case when state in ('ready', 'pending', 'uncertain', 'blocked')
-                    then greatest(amount - paid, 0) else 0 end as outstanding
-                from obligations where (? = '' or regime = ?)
+                select * from obligations where (? = '' or regime = ?)
             )
             """;
 
