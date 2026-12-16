@@ -46,7 +46,7 @@ public class ReadAdministrationReports {
                 ) latest on true
             )
             """;
-    private static final String SELLERS = REPORTS_WITH_OUTCOME + """
+    public static final String SELLER_SCOPE = """
             , sellers as (
                 select r.id, case when btrim(r.title) in (r.reference_code, r.external_id) then null else r.title end as title,
                     outcome, r.reported_at,
@@ -55,6 +55,7 @@ public class ReadAdministrationReports {
                 from reports r left join app.report_assessment a on a.report_id = r.id
             )
             """;
+    private static final String SELLERS = REPORTS_WITH_OUTCOME + SELLER_SCOPE;
 
     private final JdbcTemplate jdbc;
 

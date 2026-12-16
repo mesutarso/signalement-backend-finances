@@ -122,7 +122,7 @@ class EstablishmentAndDeclarantQueryTest {
         var output = new ByteArrayOutputStream();
         var clock = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
         var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf());
-        var download = writer.write(" cd-01 ", output);
+        var download = writer.write(" cd-01 ", null, output);
         assertThat(download.filename()).isEqualTo("dossier-contribuable-CD-01-2026-11-10.pdf");
         assertThat(download.recipient()).isEqualTo("Service fiscal A");
         try (var pdf = Loader.loadPDF(output.toByteArray())) {
@@ -149,9 +149,36 @@ class EstablishmentAndDeclarantQueryTest {
             }
             assertThat(pagesWithImages).isEqualTo(3);
         }
-        assertThatThrownBy(() -> writer.write("CD-0", new ByteArrayOutputStream()))
+        assertThatThrownBy(() -> writer.write("CD-0", null, new ByteArrayOutputStream()))
                 .isInstanceOfSatisfying(ReportRejected.class, rejected -> assertThat(rejected.status()).isEqualTo(404));
-        assertThatThrownBy(() -> writer.write(" ", new ByteArrayOutputStream()))
+        assertThatThrownBy(() -> writer.write(" ", null, new ByteArrayOutputStream()))
+                .isInstanceOfSatisfying(ReportRejected.class, rejected -> assertThat(rejected.status()).isEqualTo(400));
+    }
+
+    @Test
+    void taxpayerPdfByNameKeepsOnlyValidatedInvoicesFromTheCompanyWithoutANif() throws Exception {
+        var jdbc = database();
+        var date = LocalDate.of(2026, 11, 10);
+        var company = "Établissement Pilote";
+        operationalReport(jdbc, report(jdbc, "NOM-VALIDEE", "account", "validated"), null, company, date);
+        operationalReport(jdbc, report(jdbc, "NOM-NIF-CONNU", "account", "validated"), "CD-01", company, date);
+        operationalReport(jdbc, report(jdbc, "NOM-REJETEE", "account", "rejected"), null, company, date);
+        operationalReport(jdbc, report(jdbc, "NOM-PROCHE", "account", "validated"), null, company + " Bis", date);
+
+        var output = new ByteArrayOutputStream();
+        var clock = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
+        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf());
+        var download = writer.write(null, "  établissement pilote  ", output);
+
+        assertThat(download.nif()).isNull();
+        assertThat(download.company()).isEqualTo(company);
+        assertThat(download.filename()).isEqualTo("dossier-contribuable-ETABLISSEMENT-PILOTE-2026-11-10.pdf");
+        try (var pdf = Loader.loadPDF(output.toByteArray())) {
+            var contents = new PDFTextStripper().getText(pdf).replaceAll("\\s+", " ");
+            assertThat(contents).contains(company, "NIF", "Non renseigné", "1 signalement validé", "NOM-VALIDEE")
+                    .doesNotContain("NIF null", "NOM-NIF-CONNU", "NOM-REJETEE", "NOM-PROCHE");
+        }
+        assertThatThrownBy(() -> writer.write("CD-01", company, new ByteArrayOutputStream()))
                 .isInstanceOfSatisfying(ReportRejected.class, rejected -> assertThat(rejected.status()).isEqualTo(400));
     }
 

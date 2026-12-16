@@ -77,14 +77,14 @@ public class TaxpayerReportPdf {
         }
     }
 
-    public void write(OutputStream output, Export export, String company, List<Invoice> invoices,
+    public void write(OutputStream output, Export export, List<Invoice> invoices,
                       Function<UUID, byte[]> readPhoto) throws IOException {
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache());
              var fontData = PDDocument.class.getResourceAsStream("/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
             if (fontData == null) throw new IOException("The PDF text font could not be loaded");
             var fonts = new Fonts(PDType0Font.load(document, fontData),
                     new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD));
-            var taxpayer = show(company, "Contribuable " + export.nif());
+            var taxpayer = show(export.company(), export.nif() == null ? "Contribuable" : "Contribuable " + export.nif());
             document.getDocumentInformation().setTitle("Factures signalées - " + taxpayer);
             document.getDocumentInformation().setCustomMetadataValue("ReportReference", export.reference().toString());
 
@@ -149,7 +149,7 @@ public class TaxpayerReportPdf {
         text(canvas, fonts.bold(), 9, MARGIN, y, "NIF", MUTED);
         var recipientX = MARGIN + 170;
         text(canvas, fonts.bold(), 9, recipientX, y, "Service destinataire", MUTED);
-        var nifEnd = drawLines(canvas, lines(fonts.body(), 11, INK, 154, export.nif()), MARGIN, y - 17, 14);
+        var nifEnd = drawLines(canvas, lines(fonts.body(), 11, INK, 154, show(export.nif(), "Non renseigné")), MARGIN, y - 17, 14);
         var recipientEnd = drawLines(canvas, lines(fonts.body(), 11, INK, RIGHT - recipientX,
                 show(export.recipient(), "Service non renseigné")), recipientX, y - 17, 14);
         y = Math.min(nifEnd, recipientEnd) - 20;
@@ -332,7 +332,7 @@ public class TaxpayerReportPdf {
 
     private static void footer(PDPageContentStream canvas, Fonts fonts, String nif, int page, int total) throws IOException {
         rule(canvas, 44);
-        text(canvas, fonts.body(), 8.5f, MARGIN, 29, supported(fonts.body(), "NIF " + nif), MUTED);
+        if (nif != null) text(canvas, fonts.body(), 8.5f, MARGIN, 29, supported(fonts.body(), "NIF " + nif), MUTED);
         rightText(canvas, fonts.body(), 8.5f, RIGHT, 29, page + " / " + total, MUTED);
     }
 
