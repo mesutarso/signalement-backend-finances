@@ -5,8 +5,11 @@ import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.Normalizer;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -97,21 +100,41 @@ public class DeclarantRewards {
 
     @PreAuthorize("hasAnyAuthority('reward.read','payment.execute')")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page list(int requested, String sort, boolean showName) {
+    public Page list(int requested, String sort, boolean showName, String query) {
         var order = switch (sort) {
             case "amount-desc" -> "amount desc";
             case "amount-asc" -> "amount asc";
             case "recent" -> "(amount>0) desc, recent desc";
             default -> throw new ReportRejected("validation", 400);
         };
-        var total = jdbc.queryForObject("""
-                select count(distinct p.declarant_id) from app.prime p join app.report r on r.id=p.report_id
-                where r.validation_state='validated' and p.status<>'withdrawn'
-                """ + UNPAID, Long.class);
-        var page = (int) Math.max(0, Math.min(requested, (total-1)/SIZE));
-        var groups = jdbc.query(INVOICES + GROUPS + " order by " + order + ", report_id limit ? offset ?",
-                (row, i) -> selection(row, showName).group(), environment(), environment(), SIZE, (long) page*SIZE);
-        return new Page(groups, page, SIZE, total, environment(), araka.configured());
+        var term = query.strip();
+        if (term.length() > 120) throw new ReportRejected("validation", 400);
+        var key = Normalizer.normalize(term, Normalizer.Form.NFD).toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+        var number = key.matches("[0-9]+") ? key.replaceFirst("^(?:00)?2430?(?=[89])", "0") : null;
+        var name = showName && number == null && !key.isEmpty() ? key : null;
+        // Match the displayed declarant after grouping so the filter never changes
+        // which invoices are selected, their total or the version used for payment.
+        var sql = "with matches as (" + INVOICES + GROUPS + """
+                where ? or strpos(regexp_replace(regexp_replace(g.phone, '[^0-9]', '', 'g'), '^(00)?2430?', '0'), ?) > 0
+                    or strpos(regexp_replace(lower(normalize(g.name, NFD)), '[^[:alnum:]]', '', 'g'), ?) > 0
+                ), paging as (
+                    select count(*) as total, least(?, (count(*) - 1) / ?) as page from matches
+                )
+                select m.*, paging.total, paging.page from matches m cross join paging
+                order by
+                """ + order + ", report_id limit ? offset (select page * ? from paging)";
+        return jdbc.query(sql, rows -> {
+            var groups = new ArrayList<Group>();
+            long total = 0;
+            int page = 0;
+            while (rows.next()) {
+                total = rows.getLong("total");
+                page = rows.getInt("page");
+                groups.add(selection(rows, showName).group());
+            }
+            return new Page(groups, page, SIZE, total, environment(), araka.configured());
+        }, environment(), environment(), term.isEmpty(), number, name, Math.max(0, requested), SIZE, SIZE, SIZE);
     }
 
     Selection current(UUID report, String version) {

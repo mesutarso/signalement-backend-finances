@@ -42,8 +42,9 @@ public class RewardController {
 
     @GetMapping("/api/rewards/declarants")
     public DeclarantRewards.Page groups(@RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "recent") String sort, @AuthenticationPrincipal AccountUserDetails account) {
-        return declarants.list(page, sort, account.hasPermission("report.identity") || account.hasPermission("payment.execute"));
+            @RequestParam(defaultValue = "recent") String sort, @RequestParam(defaultValue = "") String q,
+            @AuthenticationPrincipal AccountUserDetails account) {
+        return declarants.list(page, sort, account.hasPermission("report.identity") || account.hasPermission("payment.execute"), q);
     }
 
     @GetMapping("/api/rewards/declarants/{report}/reports")
