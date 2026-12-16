@@ -3,7 +3,6 @@ package cd.gouv.finances.signalements.report.controller;
 import cd.gouv.finances.signalements.access.Role;
 import cd.gouv.finances.signalements.access.security.AccountUserDetails;
 import cd.gouv.finances.signalements.audit.command.RecordAudit;
-import cd.gouv.finances.signalements.report.command.AssignReportCommand;
 import cd.gouv.finances.signalements.report.command.DecideDuplicateCommand;
 import cd.gouv.finances.signalements.report.duplicate.PrepareDuplicateAlerts;
 import cd.gouv.finances.signalements.report.dto.DuplicateDecisionBody;
@@ -16,7 +15,6 @@ import cd.gouv.finances.signalements.report.dto.PhotoLinkBody;
 import cd.gouv.finances.signalements.report.dto.PhotoReadingResponse;
 import cd.gouv.finances.signalements.report.dto.PhotoRequestBody;
 import cd.gouv.finances.signalements.report.dto.PhotoRequestResponse;
-import cd.gouv.finances.signalements.report.dto.AssignRequest;
 import cd.gouv.finances.signalements.report.dto.AssigneeResponse;
 import cd.gouv.finances.signalements.report.dto.ReportPageResponse;
 import cd.gouv.finances.signalements.report.dto.ReportResponse;
@@ -37,7 +35,6 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,7 +49,6 @@ public class ReportController {
     private final ReadReportQuery readReportQuery;
     private final ReadReportPhotoQuery readReportPhotoQuery;
     private final ReadAssigneesQuery readAssigneesQuery;
-    private final AssignReportCommand assignReportCommand;
     private final RequestPhotoReadingCommand requestPhotoReadingCommand;
     private final RequestPhotoCommand requestPhotoCommand;
     private final RecoverReportPhotos recoverReportPhotos;
@@ -93,18 +89,6 @@ public class ReportController {
     @Operation(summary = "Lists agents who can receive a report")
     public List<AssigneeResponse> assignees() {
         return readAssigneesQuery.execute();
-    }
-
-    @PutMapping("/api/reports/{id}/assignment")
-    @Operation(summary = "Assigns or reassigns a report")
-    public ReportResponse assign(
-            @PathVariable UUID id,
-            @Valid @RequestBody AssignRequest request,
-            @AuthenticationPrincipal AccountUserDetails account) {
-        assignReportCommand.execute(id, request.version(), request.assigneeId(), request.priority(), account.getAccountId());
-        recordAudit.allowed(account.getAccountId(), "assignment", "report", id.toString());
-        prepareDuplicateAlerts.execute(id);
-        return readReportQuery.execute(id, account.hasPermission("report.identity"));
     }
 
     @GetMapping("/api/reports/{id}")

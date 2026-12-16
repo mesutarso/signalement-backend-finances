@@ -7,7 +7,6 @@ import cd.gouv.finances.signalements.access.Role;
 import cd.gouv.finances.signalements.access.security.AccountUserDetails;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.assignment.AssigneeDirectory;
-import cd.gouv.finances.signalements.report.assignment.AutomaticallyAssignReports;
 import cd.gouv.finances.signalements.report.duplicate.AutomaticDuplicates;
 import cd.gouv.finances.signalements.report.duplicate.DuplicateLookup;
 import cd.gouv.finances.signalements.report.duplicate.PrepareDuplicateAlerts;
@@ -116,12 +115,16 @@ class ScreeningMigrationTest {
 
         var review=new ReviewAssessment(jdbc,store,new AssessmentEvidence(jdbc),decision,
                 mock(BeneficiaryRegistry.class),Clock.systemUTC(),duplicates,rewards);
-        review.fiscalStatus(nifOnly,new FiscalStatusReview(store.read(nifOnly).revision(),"unregistered","Référentiel fiscal de recette"),UUID.randomUUID());
+        var alice = account(jdbc, "alice", "AGENT", true);
+        var bob = account(jdbc, "bob", "AGENT", true);
+        var queue = new ReviewQueue(jdbc, new BeneficiaryRegistry(jdbc, null, null, Clock.systemUTC()));
+        queue.start(nifOnly, false, alice);
+        review.fiscalStatus(nifOnly,new FiscalStatusReview(store.read(nifOnly).revision(),"unregistered","Référentiel fiscal de recette"),alice);
         assertThat(store.read(nifOnly).vatStatus()).isEqualTo("unregistered");
         assertThat(store.read(nifOnly).vatEvidence()).contains("Référentiel fiscal");
 
         var agent = mock(AccountUserDetails.class);
-        when(agent.getAccountId()).thenReturn(UUID.randomUUID());
+        when(agent.getAccountId()).thenReturn(alice);
         when(agent.getRole()).thenReturn(Role.AGENT);
         review.decide(nifOnly, new AssessmentResolution(store.read(nifOnly).revision(), "reject", "unregistered"), agent);
         assertThat(store.read(nifOnly).state()).isEqualTo("rejected");
@@ -152,6 +155,8 @@ class ScreeningMigrationTest {
         screening.run();
         assertThat(store.view(partialDef).finding()).isEqualTo("vat-without-normalization");
         assertThat(store.read(partialDef).state()).isEqualTo("validated");
+        queue.start(withDef, false, alice);
+        queue.start(nameOnly, false, alice);
         review.decide(withDef, new AssessmentResolution(store.read(withDef).revision(), "validate", "fake-normalization"), agent);
         assertThat(store.view(withDef).finding()).isEqualTo("fake-normalization");
 
@@ -174,40 +179,12 @@ class ScreeningMigrationTest {
         assertThat(jdbc.queryForObject("select excluded_at from app.draw_ticket where report_id = ?", java.sql.Timestamp.class, withDef))
                 .isNotNull();
 
+        queue.start(unreadable, false, alice);
         review.decide(unreadable, new AssessmentResolution(store.read(unreadable).revision(), "reject", "unreadable"), agent);
         assertThat(store.read(unreadable).reason()).isEqualTo("Veuillez refaire votre signalement avec une photo plus lisible.");
-        review.execute(nameOnly,new AssessmentReview(store.read(nameOnly).revision(),"Vendeur","NIF-AJOUTÉ","FACTURE","2026-11-10","non-normalized"),UUID.randomUUID());
+        review.execute(nameOnly,new AssessmentReview(store.read(nameOnly).revision(),"Vendeur","NIF-AJOUTÉ","FACTURE","2026-11-10","non-normalized"),alice);
         assertThat(store.read(nameOnly).sellerTaxId()).isEqualTo("NIF-AJOUTÉ");
         assertThat(reason(jdbc,nameOnly)).isNull();
-
-        var alice = account(jdbc, "alice", "AGENT", true);
-        var bob = account(jdbc, "bob", "AGENT", true);
-        var disabled = account(jdbc, "disabled", "AGENT", false);
-        var administrator = account(jdbc, "administrator", "ADMINISTRATOR", true);
-        var assign = new AutomaticallyAssignReports(jdbc, new BeneficiaryRegistry(jdbc, null, null, Clock.systemUTC()));
-        var transaction = new TransactionTemplate(new JdbcTransactionManager(jdbc.getDataSource()));
-        transaction.executeWithoutResult(status -> assign.run());
-        transaction.executeWithoutResult(status -> assign.run());
-
-        assertThat(jdbc.queryForList("""
-                select distinct assignee_id from app.report where validation_state = 'doubt'
-                """, UUID.class)).containsExactlyInAnyOrder(alice, bob).doesNotContain(disabled, administrator);
-        assertThat(jdbc.queryForList("""
-                select count(*) from app.report where validation_state = 'doubt' group by assignee_id
-                """, Long.class)).containsExactlyInAnyOrder(3L, 4L);
-        assertThat(jdbc.queryForObject("""
-                select count(*) from app.report_assignment where actor_id = ?
-                """, Long.class, ValidationRules.AUTOMATION)).isEqualTo(7L);
-        assertThat(jdbc.queryForObject("select assignee_id from app.report where id = ?", UUID.class, vatOnly)).isNull();
-
-        var assigned = jdbc.queryForObject("select assignee_id from app.report where id = ?", UUID.class, nameOnly);
-        jdbc.update("update app.report set state = 'pending', assignee_id = null where id = ?", nameOnly);
-        jdbc.update("""
-                insert into app.report_assignment (id, report_id, actor_id, previous_assignee_id, state, recorded_at)
-                values (?, ?, ?, ?, 'pending', current_timestamp)
-                """, UUID.randomUUID(), nameOnly, admin.getAccountId(), assigned);
-        transaction.executeWithoutResult(status -> assign.run());
-        assertThat(jdbc.queryForObject("select assignee_id from app.report where id = ?", UUID.class, nameOnly)).isNull();
 
         review.fiscalStatus(nameOnly, new FiscalStatusReview(store.read(nameOnly).revision(), "registered", "Registre de recette"), agent.getAccountId());
         assertThat(store.read(nameOnly).state()).isEqualTo("doubt");
@@ -216,6 +193,7 @@ class ScreeningMigrationTest {
 
         var failedPhoto = store.read(failed).photoId();
         jdbc.update("update app.report_assessment set photo_id = null where report_id = ?", failed);
+        queue.start(failed, false, alice);
         review.fiscalStatus(failed, new FiscalStatusReview(store.read(failed).revision(), "registered", "Registre de recette"), agent.getAccountId());
         review.decide(failed, new AssessmentResolution(store.read(failed).revision(), "validate", "non-normalized"), agent);
         assertThat(store.read(failed).photoId()).isEqualTo(failedPhoto);
@@ -231,6 +209,8 @@ class ScreeningMigrationTest {
             assertThat(store.read(id).vatStatus()).isEqualTo("unknown");
             assertThat(store.view(id).precalculation().fiscalReviewRequired()).isFalse();
         }
+        queue.start(falseDef, false, alice);
+        queue.start(confirmedDef, false, alice);
         assertThatThrownBy(() -> review.fiscalStatus(falseDef,
                 new FiscalStatusReview(store.read(falseDef).revision(), "registered", "Registre de recette"), agent.getAccountId()))
                 .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("assessment-normalization-review"));
@@ -249,7 +229,63 @@ class ScreeningMigrationTest {
         assertThat(new AssessmentEvidence(jdbc).selected(multiple, null)).isEqualTo(vatPhoto);
         assertTableDecisions(jdbc, vatOnly, withDef, unreadable);
         verifyImportDuplicates(jdbc, store, duplicates);
-        verifyAssignmentTieBreak(jdbc, assign, transaction, alice, bob, disabled, admin.getAccountId());
+        verifySharedQueue(jdbc, queue, alice, bob, review, store);
+    }
+
+    private static void verifySharedQueue(JdbcTemplate jdbc, ReviewQueue queue, UUID alice, UUID bob,
+                                          ReviewAssessment review, AssessmentStore store) throws Exception {
+        var tx = new TransactionTemplate(new JdbcTransactionManager(jdbc.getDataSource()));
+        var updates = new ReadAdministrationReports(jdbc);
+        var before = updates.revision();
+        var report = report(jdbc, "SHARED", null, null, "READABLE", "shared-queue");
+        jdbc.update("update app.report set validation_state='doubt', reported_at='2020-01-01', assignee_id=? where id=?", bob, report);
+        var gate = new java.util.concurrent.CyclicBarrier(2);
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var attempts = List.of(alice, bob).stream().map(actor -> workers.submit(() -> {
+                gate.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                try {
+                    return tx.execute(status -> queue.start(report, false, actor)).mine() ? "mine" : "other";
+                } catch (ReportRejected conflict) {
+                    return conflict.code();
+                }
+            })).toList();
+            assertThat(List.of(attempts.get(0).get(), attempts.get(1).get())).containsExactlyInAnyOrder("mine", "queue-busy");
+        }
+        assertThat(updates.revision()).isNotEqualTo(before);
+        var session = queue.sessions(List.of(report), alice).getFirst();
+        var owner = session.mine() ? alice : bob;
+        var other = new AccountUserDetails(session.mine() ? bob : alice, "other", "", Role.AGENT, true, true);
+        assertThat(queue.sessions(List.of(report), other.getAccountId()).getFirst().mine()).isFalse();
+        var reject = new AssessmentResolution(store.read(report).revision(), "reject", "unreadable");
+        assertThatThrownBy(() -> review.decide(report, reject, other)).hasMessage("queue-expired");
+        assertThatThrownBy(() -> queue.release(session.id(), other)).hasMessage("queue-expired");
+        assertThatThrownBy(() -> queue.renew(session.id(), other.getAccountId())).hasMessage("queue-expired");
+        queue.renew(session.id(), owner);
+        assertThat(updates.history(0).items().getFirst().outcome()).isEqualTo("active");
+        assertThatThrownBy(() -> ReviewQueue.requireOtherAvailable(jdbc, report, other.getAccountId())).hasMessage("queue-related");
+        var admin = account(jdbc, "admin-queue", "ADMINISTRATOR", true);
+        queue.release(session.id(), new AccountUserDetails(admin, "admin", "", Role.ADMINISTRATOR, true, true));
+        var next = tx.execute(status -> queue.start(null, false, other.getAccountId()));
+        assertThat(next.reportId()).isEqualTo(report);
+        assertThatThrownBy(() -> queue.renew(session.id(), owner)).hasMessage("queue-expired");
+        jdbc.update("update app.review_session set expires_at=now()-interval '1 second' where id=?", next.id());
+        assertThatThrownBy(() -> review.decide(report, reject, other)).hasMessage("queue-expired");
+        assertThat(queue.sessions(List.of(report), alice)).isEmpty();
+        var reclaimed = tx.execute(status -> queue.start(report, false, owner));
+        queue.release(reclaimed.id(), new AccountUserDetails(owner, "owner", "", Role.AGENT, true, true));
+        tx.executeWithoutResult(status -> queue.start(report, false, other.getAccountId()));
+        tx.executeWithoutResult(status -> review.decide(report, reject, other));
+        assertThat(queue.sessions(List.of(report), alice)).isEmpty();
+        assertThatThrownBy(() -> queue.start(report, false, alice)).hasMessage("queue-unavailable");
+        assertThat(updates.history(0).items()).filteredOn(item -> item.reportId().equals(report))
+                .extracting(ReadAdministrationReports.Treatment::outcome)
+                .containsExactly("rejected", "released", "expired", "forced");
+        var stats = queue.activity();
+        assertThat(stats.stream().mapToLong(ReviewQueue.Activity::forced).sum()).isOne();
+        assertThat(stats.stream().mapToLong(ReviewQueue.Activity::expired).sum()).isOne();
+        assertThat(stats.stream().mapToLong(ReviewQueue.Activity::released).sum()).isOne();
+        assertThat(stats.stream().mapToLong(ReviewQueue.Activity::rejected).sum()).isPositive();
+        assertThat(stats.stream().mapToLong(ReviewQueue.Activity::active).sum()).isZero();
     }
 
     private static void verifyImportDuplicates(JdbcTemplate jdbc, AssessmentStore store, AutomaticDuplicates duplicates) {
@@ -277,24 +313,6 @@ class ScreeningMigrationTest {
         assertThat(new ReadAdministrationReports(jdbc).revision()).isEqualTo(revision);
         photo(jdbc, retained, "import-added", null);
         assertThat(duplicates.screenImported(retained)).containsExactly(candidate);
-    }
-
-    private static void verifyAssignmentTieBreak(JdbcTemplate jdbc, AutomaticallyAssignReports assign,
-                                                TransactionTemplate transaction, UUID alice, UUID bob, UUID disabled, UUID admin) {
-        jdbc.update("update app.report set validation_state='queued' where validation_state='doubt'");
-        var reassigned = report(jdbc, "REASSIGN", null, null, null, "reassignment-test");
-        jdbc.update("update app.report set validation_state='doubt', assignee_id=?, state='assigned' where id=?", disabled, reassigned);
-        jdbc.update("""
-                insert into app.report_assignment (id, report_id, actor_id, assignee_id, state, recorded_at)
-                values (?, ?, ?, ?, 'assigned', clock_timestamp()+interval '1 second')
-                """, UUID.randomUUID(), reassigned, admin, alice);
-        var before = new ReadAdministrationReports(jdbc).revision();
-        transaction.executeWithoutResult(status -> assign.run());
-        assertThat(jdbc.queryForObject("select assignee_id from app.report where id=?", UUID.class, reassigned)).isEqualTo(bob);
-        assertThat(jdbc.queryForObject("""
-                select previous_assignee_id from app.report_assignment where report_id=? and actor_id=?
-                """, UUID.class, reassigned, ValidationRules.AUTOMATION)).isEqualTo(disabled);
-        assertThat(new ReadAdministrationReports(jdbc).revision()).isNotEqualTo(before);
     }
 
     private static void assertTableDecisions(JdbcTemplate jdbc, UUID validated, UUID rejected, UUID unreadable) {

@@ -18,7 +18,7 @@ public class SendPhotoRequestCommand {
 
     @PreAuthorize("hasAuthority('report.review')")
     public SmsResult execute(UUID reportId, UUID requestId, UUID actorId) {
-        var submission=store.claimPhoto(reportId,requestId);
+        var submission=store.claimPhoto(reportId, requestId, actorId);
         var result=gateway.send(submission.phone(),submission.body());
         store.complete(submission,result);
         audit.allowed(actorId,"photo-sms-"+result.status(),"report",reportId.toString());

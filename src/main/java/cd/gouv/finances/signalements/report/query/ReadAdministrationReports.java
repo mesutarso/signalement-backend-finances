@@ -76,6 +76,8 @@ public class ReadAdministrationReports {
     public record ReturnedInvoice(UUID reportId, String reference, String documentNumber, String sellerName,
                                   String declarant, String reason, Instant returnedAt, String returnedBy) { }
     public record Analysis(boolean enabled, long queued, long running, long completed, long failed) { }
+    public record Treatment(UUID id, UUID reportId, String reference, String agent, Instant startedAt,
+                            Instant endedAt, String outcome, String releasedBy) { }
     public record UpdateRevision(String revision) { }
 
     @PreAuthorize("hasAuthority('report.read') and hasAuthority('report.review')")
@@ -105,12 +107,35 @@ public class ReadAdministrationReports {
                 row.getTimestamp("recorded_at").toInstant(), row.getString("username")), showIdentity);
     }
 
+    @PreAuthorize("hasAuthority('report.monitor')")
+    public Page<Treatment> history(int requested) {
+        return page("""
+                with sessions as (
+                    select s.id, s.report_id, r.reference_code, u.username, s.started_at,
+                        coalesce(s.ended_at, case when s.expires_at <= statement_timestamp() then s.expires_at end) as finished,
+                        coalesce(s.outcome, case when s.expires_at <= statement_timestamp() then 'expired' else 'active' end) as result,
+                        a.username as released_by
+                    from app.review_session s join app.report r on r.id = s.report_id
+                    join app.user_account u on u.id = s.actor_id
+                    left join app.user_account a on a.id = s.released_by
+                )
+                """, "sessions", "finished is null desc, started_at desc, id", requested, (row, i) -> {
+            var finished = row.getTimestamp("finished");
+            return new Treatment(row.getObject("id", UUID.class), row.getObject("report_id", UUID.class),
+                    row.getString("reference_code"), row.getString("username"), row.getTimestamp("started_at").toInstant(),
+                    finished == null ? null : finished.toInstant(), row.getString("result"), row.getString("released_by"));
+        });
+    }
+
     @PreAuthorize("hasAnyAuthority('report.read', 'reward.read', 'payment.read')")
     public UpdateRevision revision() {
         return jdbc.queryForObject("""
                 select (select count(*) from app.assessment_event) as decisions,
-                       (select count(*) from app.report_assignment) as assignments
-                """, (row, index) -> new UpdateRevision(row.getLong("decisions") + ":" + row.getLong("assignments")));
+                       (select count(*) from app.review_session) as sessions,
+                       (select count(*) from app.review_session
+                         where ended_at is null and expires_at > statement_timestamp()) as active
+                """, (row, index) -> new UpdateRevision(row.getLong("decisions") + ":" + row.getLong("sessions")
+                        + ":" + row.getLong("active")));
     }
 
     @PreAuthorize("hasRole('ADMINISTRATOR')")

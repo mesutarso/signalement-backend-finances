@@ -10,7 +10,7 @@ public enum Permission {
     REPORT_IDENTITY("report.identity", "Signalements", "Consulter l’identité des déclarants", Role.AGENT, Role.SUPERVISOR),
     REPORT_REVIEW("report.review", "Signalements", "Compléter et qualifier une facture", Role.AGENT, Role.SUPERVISOR, Role.DGI),
     REPORT_ANALYZE("report.analyze", "Signalements", "Déclencher une lecture OCR", Role.AGENT, Role.SUPERVISOR, Role.DGI),
-    REPORT_ASSIGN("report.assign", "Signalements", "Affecter les signalements", Role.SUPERVISOR),
+    REPORT_MONITOR("report.monitor", "Signalements", "Suivre les traitements par agent", Role.SUPERVISOR),
     REPORT_EXPORT("report.export", "Rapports", "Consulter et exporter les rapports de signalements", Role.SUPERVISOR, Role.DGI),
     IMPORT_READ("import.read", "Signalements", "Consulter les imports", Role.AGENT, Role.SUPERVISOR, Role.AUDITOR),
     IMPORT_RUN("import.run", "Signalements", "Déclencher et reprendre un import", Role.SUPERVISOR),

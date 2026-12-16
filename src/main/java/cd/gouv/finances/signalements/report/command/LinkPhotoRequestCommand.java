@@ -8,6 +8,7 @@ import cd.gouv.finances.signalements.report.repository.PhotoRequestRepository;
 import cd.gouv.finances.signalements.report.repository.ReportRepository;
 import cd.gouv.finances.signalements.report.validation.AnalysisJobs;
 import cd.gouv.finances.signalements.report.validation.AssessmentDecision;
+import cd.gouv.finances.signalements.report.validation.ReviewQueue;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
@@ -31,6 +32,7 @@ public class LinkPhotoRequestCommand {
     @Transactional
     public PhotoRequestResponse execute(UUID reportId, UUID requestId, String referenceCode, UUID actorId) {
         jobs.lock();
+        ReviewQueue.requireOwner(jdbc, reportId, actorId);
         jdbc.query("select id from app.photo_request where id=? for update",(r,n)->r.getObject(1,UUID.class),requestId);
         var request=requests.findById(requestId).filter(r->r.getReportId().equals(reportId))
                 .orElseThrow(()->new ReportRejected("request-absent",404));
@@ -46,6 +48,7 @@ public class LinkPhotoRequestCommand {
                     .stream().findFirst().orElseThrow(() -> new ReportRejected("report-absent", 404));
         }
         if (source.equals(reportId)) throw new ReportRejected("same-report",400);
+        ReviewQueue.requireOtherAvailable(jdbc, source, actorId);
         if (PhotoRequest.LINKED.equals(request.getStatus())) {
             if (!source.equals(request.getLinkedReportId())) throw new ReportRejected("already-linked",409);
             return RequestPhotoCommand.response(request,reference);

@@ -62,6 +62,8 @@ public class AnalysisJobs {
         var reports = jdbc.query("""
                 select r.id from app.report r join app.report_assessment a on a.report_id = r.id
                 where r.validation_state = 'doubt' and a.job_state = 'done'
+                  and not exists (select 1 from app.review_session s where s.report_id = r.id
+                      and s.ended_at is null and s.expires_at > statement_timestamp())
                   and a.error_code in ('unavailable', 'timeout', 'quota', 'provider-error', 'analysis-error',
                       'unexpected-response', 'not-configured', 'rejected-token', 'missing-key', 'rejected-key')
                   and exists (select 1 from app.report_photo p where p.report_id = r.id)

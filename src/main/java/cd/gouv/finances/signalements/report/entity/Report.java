@@ -122,12 +122,6 @@ public class Report {
         this.importedAt = importedAt;
     }
 
-    public void assign(UUID assigneeId, String priority) {
-        this.assigneeId = assigneeId;
-        this.priority = priority;
-        this.state = assigneeId == null ? "pending" : "assigned";
-    }
-
     public boolean needsPhotoRecovery() {
         return "facno".equals(source) && (photos.isEmpty() || Boolean.FALSE.equals(sourcePhotosComplete));
     }
