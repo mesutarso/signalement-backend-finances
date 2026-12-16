@@ -256,6 +256,8 @@ class EstablishmentAndDeclarantQueryTest {
         assertThat(declarant.outstandingAmount()).isEqualTo(5000);
         assertThat(overview.declarants(0, "rewards").items().getFirst()).isEqualTo(declarant);
         assertThat(overview.declarants(0, "paid").items().getFirst()).isEqualTo(declarant);
+        assertThat(overview.declarants(0, "paid-asc").items())
+                .extracting(ReadAdministrationReports.Declarant::paidAmount).containsExactly(0L, 0L, 7500L);
         assertThat(overview.declarants(0, "outstanding").items().getFirst().reportId()).isEqualTo(unidentified);
         assertThatThrownBy(() -> overview.declarants(0, "invalid")).isInstanceOf(ReportRejected.class);
 
