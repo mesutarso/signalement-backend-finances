@@ -67,7 +67,7 @@ Le rapprochement reprend par référence après une interruption. Les consultati
 
 La route publique `/notification` transmet les notifications Araka signées au backend. Le rapprochement applique la même vérification pour les notifications et le suivi par référence. Le journal indique le solde, les montants par opérateur, les ordres en attente depuis plus de 30 minutes et les SMS à vérifier.
 
-En production, l’autorisation d’un état classique conserve son avis de mise en paiement. Chaque versement confirmé déclenche un seul reçu FACNO RDC en UTF-8 pour les signalements couverts par ce versement. Le reçu précise le tarif de 5 000 FC si toutes ces primes sont à ce tarif. Les anciens dossiers à tarif différent conservent le montant réellement versé. Les tentatives en attente, refusées ou sans preuve valide ne déclenchent aucun reçu.
+En production, l’autorisation d’un état classique conserve son avis de mise en paiement. Chaque versement confirmé déclenche un seul reçu en UTF-8 indiquant le montant réellement versé et le nombre de signalements payés lors de ce versement. Les tentatives en attente, refusées ou sans preuve valide ne déclenchent aucun reçu.
 
 Les agents habilités à lire et à examiner les signalements retrouvent les renvois de Récompenses dans **Paiements → Factures renvoyées**. La route `GET /api/reports/payment-returns?page=0` liste uniquement les renvois qui attendent une décision. La revalidation rétablit la prime initiale et le rejet maintient son exclusion.
 
