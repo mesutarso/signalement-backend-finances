@@ -17,6 +17,18 @@ import org.springframework.transaction.annotation.Transactional;
 public class ReadExceptionRegime {
     private static final int SIZE = 20;
     private static final String PERIOD = "(?::date is null or r.reported_on >= ?) and (?::date is null or r.reported_on <= ?)";
+    private static final String EXCLUDE_DUPLICATES = """
+            and not exists (
+                select 1 from app.report_assessment duplicate
+                where duplicate.report_id = r.id and duplicate.unique_invoice = 'duplicate'
+            )
+            and not exists (
+                select 1 from app.duplicate_alert d
+                where (d.report_id = r.id or d.other_report_id = r.id)
+                  and (d.status = 'open' or (d.status = 'confirmed' and d.priority_report_id <> r.id))
+            )
+            """;
+    private static final String PERIOD_FILTER = PERIOD + " " + EXCLUDE_DUPLICATES;
     private static final String SORT = " order by reported_on desc, reference_code, id";
 
     private static final String FACTS = """
@@ -25,10 +37,6 @@ public class ReadExceptionRegime {
                     r.validation_state, q.finding, coalesce(a.reason, q.justification) as reason,
                     p.id as prime_id, p.amount, p.phone, l.id as line_id,
                     t.id as transfer_id, t.reference as transfer_reference, queued.failure_code,
-                    coalesce(a.unique_invoice = 'duplicate', false) or exists (
-                        select 1 from app.duplicate_alert d where (d.report_id = r.id or d.other_report_id = r.id)
-                        and (d.status = 'open' or (d.status = 'confirmed' and d.priority_report_id <> r.id))
-                    ) as duplicate,
                     case
                         when exists (select 1 from app.payment_statement_line pl join app.payment_attempt pa on pa.line_id = pl.id
                             where pl.prime_id = p.id and pa.result = 'paid' and pa.reference_code not like 'SIM-%%') then 'paid'
@@ -83,7 +91,7 @@ public class ReadExceptionRegime {
                 ) queued on true
                 where %s
             ), reports as (
-                select *, coalesce(active_payment, case when duplicate then 'duplicate' end, blocker,
+                select *, coalesce(active_payment, blocker,
                     case when failure_code is not null then 'blocked' when transfer_id is not null then 'failed' end,
                     'ready') as payment_state
                 from facts
@@ -109,29 +117,29 @@ public class ReadExceptionRegime {
         var summary = jdbc.queryForObject("""
                 select count(*), count(*) filter (where r.validation_state <> 'validated')
                 from app.report r where
-                """ + PERIOD, (row, number) -> new long[] {row.getLong(1), row.getLong(2)},
+                """ + PERIOD_FILTER, (row, number) -> new long[] {row.getLong(1), row.getLong(2)},
                 period.start(), period.start(), period.end(), period.end());
         var actualPage = (int) Math.max(0, Math.min(page, (summary[0] - 1) / SIZE));
-        var rows = jdbc.query(FACTS.formatted(PERIOD) + "select * from reports" + SORT + " limit ? offset ?",
+        var rows = jdbc.query(FACTS.formatted(PERIOD_FILTER) + "select * from reports" + SORT + " limit ? offset ?",
                 this::report, environment(), environment(),
                 period.start(), period.start(), period.end(), period.end(), SIZE, (long) actualPage * SIZE);
         return new Page(rows, summary[0], summary[1], actualPage, SIZE, environment(), araka.configured());
     }
 
     public List<UUID> pendingValidation(Period period) {
-        return jdbc.queryForList("select r.id from app.report r where r.validation_state <> 'validated' and " + PERIOD
+        return jdbc.queryForList("select r.id from app.report r where r.validation_state <> 'validated' and " + PERIOD_FILTER
                 + " order by r.reported_on, r.id", UUID.class, period.start(), period.start(), period.end(), period.end());
     }
 
     public List<Candidate> candidates(Period period) {
-        return jdbc.query(FACTS.formatted(PERIOD)
+        return jdbc.query(FACTS.formatted(PERIOD_FILTER)
                 + "select * from reports where payment_state in ('ready','failed','blocked')" + SORT,
                 ReadExceptionRegime::candidate, environment(), environment(), period.start(), period.start(), period.end(), period.end())
                 .stream().filter(candidate -> allowedWallet(ArakaProperties.wallet(candidate.phone()))).toList();
     }
 
     Candidate candidate(UUID report) {
-        var rows = jdbc.query(FACTS.formatted("r.id = ?")
+        var rows = jdbc.query(FACTS.formatted("r.id = ? " + EXCLUDE_DUPLICATES)
                 + "select * from reports where payment_state in ('ready','failed','blocked')",
                 ReadExceptionRegime::candidate, environment(), environment(), report);
         return rows.isEmpty() ? null : rows.getFirst();

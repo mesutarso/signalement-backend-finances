@@ -36,6 +36,44 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 class ExceptionalPaymentBatchesTest {
 
     @Test
+    void excludesDuplicatesFromTheListCountsAndBatchSelection() throws Exception {
+        var jdbc = database();
+        var actor = UUID.randomUUID();
+        var primes = mock(PrimeRepository.class);
+        var priority = seed(jdbc, primes, actor, "EX-PRIORITY", "2026-11-01", "0810000001");
+        var duplicate = seed(jdbc, primes, actor, "EX-DUPLICATE", "2026-11-02", "0810000001");
+        var pending = seed(jdbc, primes, actor, "EX-PENDING", "2026-11-03", "0810000001");
+        var openFirst = seed(jdbc, primes, actor, "EX-OPEN-FIRST", "2026-11-04", "0810000001");
+        var openSecond = seed(jdbc, primes, actor, "EX-OPEN-SECOND", "2026-11-05", "0810000001");
+        var assessed = seed(jdbc, primes, actor, "EX-ASSESSED", "2026-11-06", "0810000001");
+        jdbc.update("update app.report set validation_state = 'doubt' where id in (?, ?, ?)", pending, openSecond, assessed);
+        jdbc.update("""
+                insert into app.duplicate_alert (id, report_id, other_report_id, criterion, explanation, strength,
+                    status, reason, actor_id, created_at, decided_at, priority_report_id)
+                values (?, ?, ?, 'invoice', 'Recette', 'likely', 'confirmed', 'Recette', ?, now(), now(), ?),
+                    (?, ?, ?, 'invoice', 'Recette', 'likely', 'open', null, null, now(), null, null),
+                    (?, ?, ?, 'invoice', 'Recette', 'likely', 'dismissed', 'Recette', ?, now(), now(), null)
+                """, UUID.randomUUID(), priority, duplicate, actor, priority,
+                UUID.randomUUID(), openFirst, openSecond, UUID.randomUUID(), priority, pending, actor);
+        jdbc.update("insert into app.report_assessment (report_id, unique_invoice) values (?, 'duplicate')", assessed);
+
+        var properties = new ArakaProperties(URI.create("https://fixture.invalid"), "fixture", "fixture",
+                ArakaProperties.Mode.PRODUCTION, true);
+        var reports = new ReadExceptionRegime(jdbc, properties);
+        var period = new ReadExceptionRegime.Period(LocalDate.parse("2026-11-01"), LocalDate.parse("2026-11-06"));
+
+        var page = reports.page(period, 0);
+        assertThat(page.total()).isEqualTo(2);
+        assertThat(page.validatable()).isEqualTo(1);
+        assertThat(page.items()).extracting(ReadExceptionRegime.Report::id).containsExactly(pending, priority);
+        assertThat(reports.pendingValidation(period)).containsExactly(pending);
+        assertThat(reports.candidates(period)).extracting(ReadExceptionRegime.Candidate::id).containsExactly(priority);
+        assertThat(reports.candidate(duplicate)).isNull();
+        assertThat(reports.candidate(openFirst)).isNull();
+        assertThat(reports.candidate(priority)).isNotNull();
+    }
+
+    @Test
     void queuesTheConfirmedBatchOnceAndOnlyDispatchesCurrentEligibleOrders() throws Exception {
         var jdbc = database();
         var actor = UUID.randomUUID();
