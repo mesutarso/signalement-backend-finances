@@ -30,14 +30,24 @@ public class ReadPaymentOverview {
                          then 'exception' else 'standard' end as regime,
                     case
                         when r.validation_state <> 'validated' or p.status = 'withdrawn' then 'closed'
-                        when finance.outstanding = 0 then 'paid'
+                        when finance.outstanding = 0 and finance.paid > 0 then 'paid'
+                        when finance.outstanding = 0 then 'closed'
                         when t.state = 'unknown' then 'uncertain'
                         when t.state in ('queued', 'submitting', 'pending') or exists (
                             select 1 from app.exception_payment_item i join app.exception_payment_batch b on b.id = i.batch_id
                             where i.line_id = l.id and i.state = 'queued' and b.environment = 'production'
                         ) then 'pending'
-                        when s.status = 'authorized' and p.status = 'approved'
-                            and (n.state = 'ready' and n.phone = l.phone and p.phone = l.phone)
+                        when (
+                            (s.status = 'authorized' and p.status = 'approved'
+                                and n.state = 'ready' and n.phone = l.phone and p.phone = l.phone)
+                            or (l.id is null and p.status in ('proposed','approved')
+                                and p.phone = nullif(btrim(r.reporter_phone), '')
+                                and p.declarant_id = nullif(btrim(r.reporter_user_id), '')
+                                and (n.state is null or (n.state='ready' and n.phone=p.phone))
+                                and exists (select 1 from app.beneficiary_account b where b.declarant_id=p.declarant_id)
+                                and not exists (select 1 from app.prime other where other.declarant_id=p.declarant_id
+                                    and other.status<>'withdrawn' and other.phone<>p.phone))
+                            )
                             and (select ps.action from app.prime_suspension ps where ps.declarant_id = p.declarant_id
                                  order by ps.recorded_at desc, ps.id desc limit 1) is distinct from 'suspended'
                             and a.unique_invoice is distinct from 'duplicate'
@@ -57,7 +67,7 @@ public class ReadPaymentOverview {
             """ + RewardPaymentAmounts.PER_REWARD + """
                 ) finance on finance.reward_id = p.id
                 left join lateral (
-                    select pt.state from app.payment_transfer pt
+                    select pt.state from app.payment_line_transfer pt
                     join app.payment_statement_line pl on pl.id = pt.line_id
                     where pl.prime_id = p.id and pt.environment = 'production'
                         and (not pl.released or pt.state in ('queued', 'submitting', 'pending', 'unknown'))

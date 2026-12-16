@@ -6,6 +6,7 @@ public final class RewardPaymentAmounts {
     public static final String PER_REWARD = """
             select reward.id as reward_id, coalesce(paid.amount, 0) as paid,
                 case when report.validation_state = 'validated' and reward.status <> 'withdrawn'
+                    and not exists (select 1 from app.claimed_invoice_match m where m.report_id=reward.report_id)
                     then greatest(reward.amount - coalesce(paid.amount, 0), 0)
                     else 0 end as outstanding
             from app.prime reward

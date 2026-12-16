@@ -73,6 +73,14 @@ public class BeneficiaryRegistry {
         }
     }
 
+    public void requireGroupCapacity(String declarant, long additionalAmount) {
+        var identity = key(declarant);
+        if (identity == null) throw new ReportRejected("beneficiary-unverified", 409);
+        if (reserved(identity, null) + additionalAmount > activeRule.requireActive().ceiling()) {
+            throw new ReportRejected("beneficiary-ceiling", 409);
+        }
+    }
+
     private long reserved(String key, UUID excludedPrime) {
         var amount = jdbc.queryForObject("""
                 select coalesce(sum(prime.amount), 0)

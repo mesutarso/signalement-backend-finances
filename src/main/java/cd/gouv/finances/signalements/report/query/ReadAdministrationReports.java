@@ -216,7 +216,8 @@ public class ReadAdministrationReports {
                             when transfer.state in ('queued', 'submitting', 'pending') then 'pending'
                             when transfer.state = 'unknown' or attempt.result = 'unknown' and transfer.state is null then 'unknown'
                             when transfer.state = 'failed' or attempt.result = 'failed' then 'failed'
-                            when statement.status = 'authorized' then 'to-pay'
+                            when exists (select 1 from app.claimed_invoice_match m where m.report_id=r.id) then 'preparing'
+                            when line.id is null or statement.status = 'authorized' then 'to-pay'
                             else 'preparing'
                         end as status
                     from app.prime p join app.report r on r.id = p.report_id
@@ -228,11 +229,11 @@ public class ReadAdministrationReports {
                         order by (result = 'paid') desc, recorded_at desc, id desc limit 1
                     ) attempt on true
                     left join lateral (
-                        select state from app.payment_transfer
+                        select state from app.payment_line_transfer
                         where line_id = line.id and environment = 'production'
                         order by started_at desc, id desc limit 1
                     ) transfer on true
-                    where (p.status = 'approved' and r.validation_state = 'validated'
+                    where (p.status in ('proposed','approved') and r.validation_state = 'validated'
                         or attempt.result = 'paid' or transfer.state in ('paid', 'queued', 'submitting', 'pending', 'unknown'))
                     %s
                 ), filtered as (select * from payments %s)

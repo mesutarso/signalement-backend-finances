@@ -35,7 +35,7 @@ public class ReadPaymentJournal {
                     case when t.environment='production' then (select m.status from app.payment_sms m
                         where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='paid'
                         order by m.confirmed_amount desc limit 1) end as paid_sms,
-                    t.state='failed' and not l.released and not s.exceptional and s.status='authorized' as retryable,
+                    t.state='failed' and not l.released and not s.exceptional and not s.direct and s.status='authorized' as retryable,
                     row_number() over (partition by l.prime_id order by t.started_at desc, t.id desc) as attempt_number
                 from app.payment_transfer t
                 join app.payment_statement_line l on l.id=t.line_id
@@ -137,7 +137,12 @@ public class ReadPaymentJournal {
     }
 
     public List<Entry> history(String environment, UUID rewardId) {
-        return jdbc.query(SOURCE + "select * from attempts where prime_id=? order by started_at desc, id desc",
+        return jdbc.query(SOURCE + """
+                select * from attempts where id in (
+                    select t.id from app.payment_line_transfer t
+                    join app.payment_statement_line l on l.id=t.line_id where l.prime_id=?
+                ) order by started_at desc, id desc
+                """,
                 ReadPaymentJournal::entry, environment(environment), rewardId);
     }
 

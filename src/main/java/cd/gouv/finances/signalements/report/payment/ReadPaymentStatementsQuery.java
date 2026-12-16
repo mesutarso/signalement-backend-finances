@@ -36,7 +36,7 @@ public class ReadPaymentStatementsQuery {
         var total = jdbc.queryForObject("select count(*) from app.payment_statement", Long.class);
         var items = jdbc.query("""
                 select statement.id, statement.reference_code, statement.status, statement.exceptional,
-                       coalesce(sum(line.amount), 0), statement.prepared_at, statement.due_on
+                       coalesce(sum(line.amount), 0), statement.prepared_at, statement.due_on, statement.direct
                 from app.payment_statement statement
                 left join app.payment_statement_line line on line.statement_id = statement.id
                 group by statement.id
@@ -46,7 +46,7 @@ public class ReadPaymentStatementsQuery {
                 row.getObject(1, UUID.class),
                 row.getString(2),
                 row.getString(3),
-                row.getBoolean(4),
+                row.getBoolean(4), row.getBoolean(8),
                 row.getInt(5),
                 row.getTimestamp(6).toInstant(),
                 row.getObject(7, LocalDate.class)), SIZE, requested * (long) SIZE);
@@ -57,7 +57,7 @@ public class ReadPaymentStatementsQuery {
     @Transactional(readOnly = true)
     public PaymentStatementResponse executeOne(UUID id) {
         var rows = jdbc.query("""
-                select id, reference_code, status, prepared_at, controlled_at, visaed_at, authorized_at, due_on, reason, exceptional
+                select id, reference_code, status, prepared_at, controlled_at, visaed_at, authorized_at, due_on, reason, exceptional, direct
                 from app.payment_statement
                 where id = ?
                 """, (row, number) -> new Header(
@@ -69,7 +69,7 @@ public class ReadPaymentStatementsQuery {
                 row.getTimestamp(6) == null ? null : row.getTimestamp(6).toInstant(),
                 row.getTimestamp(7) == null ? null : row.getTimestamp(7).toInstant(),
                 row.getDate(8) == null ? null : row.getDate(8).toLocalDate(),
-                row.getString(9), row.getBoolean(10)), id);
+                row.getString(9), row.getBoolean(10), row.getBoolean(11)), id);
         if (rows.isEmpty()) {
             throw new ReportRejected("payment-absent", 404);
         }
@@ -117,6 +117,7 @@ public class ReadPaymentStatementsQuery {
                 row.reference(),
                 row.status(),
                 row.exceptional(),
+                row.direct(),
                 total,
                 row.preparedAt(),
                 row.controlledAt(),
@@ -138,6 +139,6 @@ public class ReadPaymentStatementsQuery {
             Instant authorizedAt,
             LocalDate dueOn,
             String reason,
-            boolean exceptional) {
+            boolean exceptional, boolean direct) {
     }
 }

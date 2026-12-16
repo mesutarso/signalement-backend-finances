@@ -1,0 +1,274 @@
+package cd.gouv.finances.signalements.report.payment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import cd.gouv.finances.signalements.access.Role;
+import cd.gouv.finances.signalements.access.security.AccountUserDetails;
+import cd.gouv.finances.signalements.araka.ArakaProperties;
+import cd.gouv.finances.signalements.araka.ArakaResult;
+import cd.gouv.finances.signalements.report.prime.BeneficiaryRegistry;
+import cd.gouv.finances.signalements.report.prime.PrimeContext;
+import cd.gouv.finances.signalements.report.prime.PrimeGuard;
+import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
+import cd.gouv.finances.signalements.report.rule.ActiveRule;
+import cd.gouv.finances.signalements.report.validation.AssessmentEvidence;
+import cd.gouv.finances.signalements.report.validation.AssessmentResolution;
+import cd.gouv.finances.signalements.report.validation.ReviewAssessment;
+import cd.gouv.finances.signalements.report.validation.AssessmentDecision;
+import cd.gouv.finances.signalements.report.validation.AssessmentStore;
+import cd.gouv.finances.signalements.report.validation.FixedRewards;
+import cd.gouv.finances.signalements.report.validation.RewardPaymentGuard;
+import cd.gouv.finances.signalements.report.validation.RewardSettings;
+import java.net.URI;
+import java.sql.DriverManager;
+import java.time.Clock;
+import java.util.UUID;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
+
+@EnabledIfEnvironmentVariable(named = "VALIDATION_JDBC_URL", matches = ".+")
+class DirectRewardPaymentsTest {
+    private final UUID actor = UUID.randomUUID();
+    private final Clock clock = Clock.systemUTC();
+    private JdbcTemplate jdbc;
+    private TransactionTemplate tx;
+    private DeclarantRewards rewards;
+    private PaymentTransfers transfers;
+    private DirectRewardPayments payments;
+    private AssessmentDecision decisions;
+
+    @Test void directPaymentsAndReturns() throws Exception {
+        var base = System.getenv("VALIDATION_JDBC_URL");
+        var user = System.getenv("VALIDATION_DB_USER");
+        var password = System.getenv("VALIDATION_DB_PASSWORD");
+        var database = "direct_rewards_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = DriverManager.getConnection(base, user, password); var statement = connection.createStatement()) {
+            statement.execute("create database " + database);
+            try {
+                var url = base.substring(0, base.lastIndexOf('/') + 1) + database;
+                var source = new DriverManagerDataSource(url, user, password);
+                var flyway = Flyway.configure().dataSource(source).load();
+                flyway.migrate();
+                assertThat(flyway.info().applied()).anyMatch(m -> "58".equals(m.getVersion().getVersion()));
+                jdbc = new JdbcTemplate(source);
+                tx = new TransactionTemplate(new JdbcTransactionManager(source));
+                configure(false);
+                exercise();
+                partialPayments();
+            } finally {
+                statement.execute("drop database " + database);
+            }
+        }
+    }
+
+    private void configure(boolean sandbox) {
+        var properties = new ArakaProperties(URI.create(sandbox ? "http://127.0.0.1" : "https://fixture.invalid"),
+                "fixture", "fixture", sandbox ? ArakaProperties.Mode.SANDBOX : ArakaProperties.Mode.PRODUCTION, !sandbox);
+        var registry = new BeneficiaryRegistry(jdbc, null, new ActiveRule(jdbc), clock);
+        var sms = new PaymentSmsNotifications(jdbc, properties, null, null);
+        transfers = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry), new PrimeGuard(jdbc),
+                properties, clock, sms, new PaymentLimits(jdbc, registry));
+        rewards = new DeclarantRewards(jdbc, properties);
+        var fixed = new FixedRewards(jdbc, new RewardSettings(jdbc, clock), clock);
+        decisions = new AssessmentDecision(jdbc, new AssessmentStore(jdbc, new ObjectMapper(), null), null, fixed, clock);
+        payments = new DirectRewardPayments(jdbc, rewards, registry, new PrimeContext(jdbc), transfers, decisions);
+    }
+
+    private void exercise() {
+        var first = invoice("person", 5000);
+        identify(first, "A-123", "FAC-007", "original");
+        invoice("person", 7500);
+        invoice("other", 4000);
+        jdbc.update("insert into app.beneficiary_account values ('person','identity','proof',?,now())", actor);
+        var page = rewards.list(0, "amount-desc", true);
+        assertThat(page.total()).isEqualTo(2);
+        assertThat(page.items().getLast().blocker()).isEqualTo("identity");
+        var group = page.items().getFirst();
+        assertThat(group.amount()).isEqualTo(12500);
+        assertThat(group.validated()).isEqualTo(2);
+        assertThat(group.due()).isEqualTo(2);
+        assertThat(rewards.reports(first, 0).total()).isEqualTo(2);
+
+        var overview = new ReadPaymentOverview(jdbc);
+        var administration = new ReadAdministrationReports(jdbc);
+        assertThat(overview.read(null, null, null, "ready", 0).totals().ready()).isEqualTo(12500);
+        assertThat(administration.payments(0, first, "to-pay").total()).isOne();
+        var third = invoice("person", 5000);
+        assertThatThrownBy(() -> pay(group)).hasMessage("reward-group-stale");
+        var fresh = group();
+        jdbc.update("update app.rule_version set ceiling=15000 where active");
+        assertThatThrownBy(() -> pay(fresh)).hasMessage("beneficiary-ceiling");
+        jdbc.update("update app.rule_version set ceiling=1000000 where active");
+        var receipt = pay(fresh);
+        assertThatThrownBy(() -> pay(fresh)).hasMessage("reward-group-stale");
+        assertThat(count("payment_transfer")).isOne();
+        assertThat(count("prime_review")).isZero();
+        assertThat(group().pending()).isEqualTo(3);
+        assertThat(group().amount()).isZero();
+        assertThatThrownBy(() -> PaymentHold.requireNoPending(jdbc, third)).hasMessage("payment-hold");
+        var transfer = tx.execute(status -> transfers.claimSend(receipt.id()));
+        assertThat(transfer.amount()).isEqualByComparingTo("17500");
+        tx.executeWithoutResult(status -> transfers.submitted(receipt.id(), ArakaResult.unknown("network")));
+        assertThat(group().pending()).isEqualTo(3);
+        assertThat(count("payment_attempt")).isZero();
+        var check = tx.execute(status -> transfers.claimCheck(receipt.id()));
+        var success = new ArakaResult("paid", "approved", "fixture-receipt", false, true);
+        tx.executeWithoutResult(status -> transfers.checked(check, success));
+        tx.executeWithoutResult(status -> transfers.checked(check, success));
+        assertThat(count("payment_attempt")).isEqualTo(3);
+        assertThat(jdbc.queryForObject("select count(distinct reference_code) from app.payment_attempt", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("select confirmed_amount from app.payment_sms where kind='paid'", Long.class)).isEqualTo(17500);
+        assertThat(rewards.list(0,"recent",true).total()).isOne();
+        assertThat(rewards.list(0,"recent",true).items()).noneMatch(g -> "person".equals(g.name()));
+        assertThat(rewards.reports(first, 0).total()).isZero();
+        assertThat(overview.read(null, null, null, "paid", 0).totals().paid()).isEqualTo(17500);
+        assertThat(administration.payments(0, null, "paid").total()).isEqualTo(3);
+        var journal = new ReadPaymentJournal(jdbc, null, null, null);
+        for (var id : jdbc.queryForList("select prime_id from app.payment_statement_line", UUID.class)) {
+            assertThat(journal.history("production", id)).hasSize(1);
+        }
+
+        // A second report, even one already validated by an older version, cannot
+        // reuse the paid invoice. A new photo or a different reference alone is insufficient.
+        var copy = invoice("person", 5000);
+        identify(copy, "a123", "fac 007", "new-photo");
+        var samePhoto = invoice("person", 5000);
+        identify(samePhoto, "A123", "FAC-999", "original");
+        var fixed = new FixedRewards(jdbc, new RewardSettings(jdbc, clock), clock);
+        assertThat(fixed.alreadyRewarded(copy)).isTrue();
+        assertThat(fixed.alreadyRewarded(samePhoto)).isTrue();
+        assertThat(group().duplicates()).isEqualTo(2);
+        assertThat(group().amount()).isZero();
+        assertThatThrownBy(() -> pay(group())).hasMessage("reward-group-blocked");
+        assertThat(count("payment_transfer")).isOne();
+        var fourth = invoice("person", 6500);
+        identify(fourth, "A123", "FAC-008", "separate");
+        assertThat(fixed.alreadyRewarded(fourth)).isFalse();
+        invoice("person", 5000);
+        var unpaid = group();
+        assertThat(unpaid.amount()).isEqualTo(11500);
+        tx.executeWithoutResult(status -> payments.returnForVerification(first,
+                new DirectRewardPayments.Return(unpaid.version(), "Vérifier la facture"), actor));
+        tx.executeWithoutResult(status -> decisions.apply(fourth, "automatic", null));
+        assertThat(rewards.list(0,"recent",true).total()).isOne();
+        assertThat(rewards.reports(first, 0).items()).filteredOn(r -> "doubt".equals(r.outcome())).hasSize(4)
+                .allMatch(r -> "Vérifier la facture".equals(r.reason()));
+        assertThat(jdbc.queryForObject("select count(*) from app.prime where status='withdrawn'", Integer.class)).isEqualTo(4);
+        assertThat(count("payment_attempt")).isEqualTo(3);
+
+        var registry = new BeneficiaryRegistry(jdbc, null, new ActiveRule(jdbc), clock);
+        var review = new ReviewAssessment(jdbc, new AssessmentStore(jdbc, new ObjectMapper(), null),
+                new AssessmentEvidence(jdbc), decisions, registry, clock, null, fixed);
+        var agent = new AccountUserDetails(actor, "fixture", "", Role.AGENT, true, true);
+        jdbc.update("update app.report_assessment set vat_charged='yes' where report_id in (?,?)", fourth, copy);
+        var decision = new AssessmentResolution(1, "validate", "non-normalized");
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> review.decide(copy, decision, agent)))
+                .hasMessage("assessment-duplicate-review");
+        tx.executeWithoutResult(status -> review.decide(fourth, decision, agent));
+        assertThat(group().amount()).isEqualTo(6500);
+        assertThat(group().validated()).isOne();
+        configure(true);
+        var trial = pay(group());
+        tx.executeWithoutResult(status -> transfers.claimSend(trial.id()));
+        tx.executeWithoutResult(status -> transfers.submitted(trial.id(), success));
+        assertThat(group().tested()).isOne();
+        assertThat(count("payment_attempt")).isEqualTo(3);
+        configure(false);
+        assertThat(group().amount()).isEqualTo(6500);
+        var failed = pay(group());
+        tx.executeWithoutResult(status -> transfers.claimSend(failed.id()));
+        tx.executeWithoutResult(status -> transfers.submitted(failed.id(), ArakaResult.failed("declined")));
+        assertThat(group().amount()).isEqualTo(6500);
+        assertThat(pay(group()).id()).isNotEqualTo(failed.id());
+    }
+
+    private void partialPayments() {
+        var first = invoice("partial", 5000);
+        var second = invoice("partial", 7500);
+        var last = invoice("partial", 10000);
+        jdbc.update("insert into app.beneficiary_account values ('partial','partial-key','proof',?,now())", actor);
+        var initial = group("partial");
+        assertThat(initial.amounts()).containsExactly(5000,7500,10000);
+        assertThat(initial.amount()).isEqualTo(22500);
+        for (int invalid : new int[]{0,4}) {
+            assertThatThrownBy(() -> tx.execute(status -> payments.pay(first,
+                    new DirectRewardPayments.Order(initial.version(), "production", "mpesa", invalid), actor)))
+                    .hasMessage("reward-group-stale");
+        }
+        var order = new DirectRewardPayments.Order(initial.version(), "production", "mpesa", 2);
+        var receipt = tx.execute(status -> payments.pay(first, order, actor));
+        assertThatThrownBy(() -> tx.execute(status -> payments.pay(first, order, actor))).hasMessage("reward-group-stale");
+        var transfer = tx.execute(status -> transfers.claimSend(receipt.id()));
+        assertThat(transfer.amount()).isEqualByComparingTo("12500");
+        assertThat(group("partial").pending()).isEqualTo(2);
+        assertThat(group("partial").amount()).isEqualTo(10000);
+        tx.executeWithoutResult(status -> transfers.submitted(receipt.id(),
+                new ArakaResult("paid", "approved", "partial-one", false, true)));
+        var remaining = group("partial");
+        assertThat(remaining.validated()).isOne();
+        assertThat(remaining.due()).isOne();
+        assertThat(remaining.amount()).isEqualTo(10000);
+        assertThat(rewards.reports(last, 0).items()).extracting(DeclarantRewards.Report::id).containsExactly(last);
+        assertThat(jdbc.queryForList("select report_id from app.paid_reward where report_id in (?,?,?)",
+                UUID.class, first, second, last)).containsExactlyInAnyOrder(first, second);
+        var rest = pay(remaining);
+        assertThat(tx.execute(status -> transfers.claimSend(rest.id()).amount()).intValueExact()).isEqualTo(10000);
+        tx.executeWithoutResult(status -> transfers.submitted(rest.id(),
+                new ArakaResult("paid", "approved", "partial-two", false, true)));
+        assertThat(rewards.list(0, "recent", true).items()).noneMatch(g -> "partial".equals(g.name()));
+        assertThat(rewards.reports(last, 0).total()).isZero();
+    }
+
+    private DeclarantRewards.Group group() {
+        return group("person");
+    }
+
+    private DeclarantRewards.Group group(String name) {
+        return rewards.list(0,"recent",true).items().stream().filter(g -> name.equals(g.name())).findFirst().orElseThrow();
+    }
+
+    private DirectRewardPayments.Receipt pay(DeclarantRewards.Group group) {
+        return tx.execute(status -> payments.pay(group.reportId(),
+                new DirectRewardPayments.Order(group.version(), rewards.environment(), "mpesa", null), actor));
+    }
+
+    private int count(String table) {
+        return jdbc.queryForObject("select count(*) from app." + table, Integer.class);
+    }
+
+    private void identify(UUID report, String tax, String number, String fingerprint) {
+        var photo = UUID.randomUUID();
+        jdbc.update("""
+                insert into app.report_photo(id,report_id,external_id,content_type,content,fingerprint)
+                values (?,?,'image','image/jpeg',?,?)
+                """, photo, report, new byte[] {1,2,3}, fingerprint);
+        jdbc.update("""
+                update app.report_assessment set photo_id=?, seller_tax_id=?, document_number=?, document_date=current_date
+                where report_id=?
+                """, photo, tax, number, report);
+    }
+
+    private UUID invoice(String person, int amount) {
+        var report = UUID.randomUUID();
+        jdbc.update("""
+                insert into app.report(id,external_id,source,reference_code,reported_on,reported_at,reporter_user_id,
+                    reporter_name,reporter_phone,imported_at,validation_state)
+                values (?,?,'test',?,current_date,now(),?,?,'0810000001',now(),'validated')
+                """, report, report.toString(), report.toString(), person, person);
+        jdbc.update("insert into app.report_assessment(report_id,job_state) values (?,'done')", report);
+        jdbc.update("""
+                insert into app.prime(id,declarant_id,phone,rule_version,threshold,amount,status,actor_id,recorded_at,
+                    updated_at,report_id,reward_setting_id)
+                select gen_random_uuid(),?,'0810000001','fixed-reward',0,?,'proposed',?,now(),now(),?,id
+                from app.reward_setting where active
+                """, person, amount, actor, report);
+        return report;
+    }
+}

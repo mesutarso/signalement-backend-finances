@@ -28,7 +28,7 @@ public class ReadRewardsQuery {
             and exists (
                 select 1 from app.payment_statement_line line
                 join app.payment_statement statement on statement.id = line.statement_id
-                where line.prime_id = prime.id and not line.released and statement.status = 'authorized' and not statement.exceptional
+                where line.prime_id = prime.id and not line.released and statement.status = 'authorized' and not statement.exceptional and not statement.direct
             )
             """;
 
@@ -108,6 +108,7 @@ public class ReadRewardsQuery {
                          ) then 'paid'
                          when t.state in ('queued', 'submitting', 'pending', 'unknown') then t.state
                          when t.state = 'paid' then 'test-paid'
+                         when s.direct then 'grouped'
                          when s.exceptional then 'exceptional'
                          when s.status is distinct from 'authorized' then 'awaiting-authorization'
                          when s.authorized_by = ? then 'another-payer'
@@ -122,7 +123,7 @@ public class ReadRewardsQuery {
                 left join app.payment_statement s on s.id = l.statement_id
                 left join app.payout_number n on n.declarant_id = p.declarant_id
                 left join lateral (
-                    select id, state, reference from app.payment_transfer
+                    select id, state, reference from app.payment_line_transfer
                     where line_id = l.id and environment = ?
                     order by started_at desc, id desc limit 1
                 ) t on true

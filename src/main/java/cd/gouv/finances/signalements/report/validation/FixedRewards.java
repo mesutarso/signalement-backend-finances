@@ -62,15 +62,17 @@ public class FixedRewards {
                     and (d.report_id=p.report_id or d.other_report_id=p.report_id) and d.priority_report_id<>p.report_id)
                   and not exists(select 1 from app.payment_statement_line l join app.payment_attempt a on a.line_id=l.id
                     where l.prime_id=p.id and a.result='paid' and a.reference_code not like 'SIM-%%')
-                  and not exists(select 1 from app.payment_statement_line l join app.payment_transfer t on t.line_id=l.id
+                  and not exists(select 1 from app.payment_statement_line l join app.payment_line_transfer t on t.line_id=l.id
                     where l.prime_id=p.id and t.environment='production' and t.state in ('queued', 'submitting','pending','unknown'))
                 """.formatted(marks),arguments.toArray());
     }
 
     public boolean alreadyRewarded(UUID reportId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
-                "select exists (select 1 from app.prime where invoice_key = ? and report_id <> ?)",
-                Boolean.class, invoiceKey(reportId), reportId));
+                """
+                select exists (select 1 from app.prime where invoice_key = ? and report_id <> ?)
+                    or exists (select 1 from app.claimed_invoice_match where report_id = ?)
+                """, Boolean.class, invoiceKey(reportId), reportId, reportId));
     }
 
     private String invoiceKey(UUID reportId) {

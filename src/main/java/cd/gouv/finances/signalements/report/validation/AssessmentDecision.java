@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.report.validation;
 
+import cd.gouv.finances.signalements.report.ReportRejected;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.util.UUID;
@@ -16,8 +17,26 @@ public class AssessmentDecision {
     private final FixedRewards rewards;
     private final Clock clock;
 
+    /** Called under the beneficiary lock, in the same transaction as the group return. */
+    public void returnForVerification(UUID reportId, String reason, UUID actor) {
+        var assessment = store.lock(reportId);
+        if (!"validated".equals(assessment.state()) || !"done".equals(assessment.jobState())) {
+            throw new ReportRejected("reward-group-stale", 409);
+        }
+        jdbc.update("update app.report_assessment set payment_review_reason=? where report_id=?", reason, reportId);
+        record(assessment, ValidationRules.doubt(reason), null, "correction", actor);
+    }
+
     public void apply(UUID reportId, String origin, UUID actorId) {
         var assessment = store.read(reportId);
+        if ("automatic".equals(origin)) {
+            var reason = jdbc.queryForObject("select payment_review_reason from app.report_assessment where report_id=?",
+                    String.class, reportId);
+            if (reason != null) {
+                if (!"doubt".equals(assessment.state())) record(assessment, ValidationRules.doubt(reason), null, origin, actorId);
+                return;
+            }
+        }
         if ("rejected".equals(assessment.state()) && !previousAutomaticDuplicateWasCleared(reportId)) return;
         if ("validated".equals(assessment.state())) {
             var evaluated = evaluation.calculate(assessment);
@@ -70,8 +89,11 @@ public class AssessmentDecision {
         var reportId = assessment.reportId();
         var now = Timestamp.from(clock.instant());
         var nextRevision = assessment.revision() + 1;
-        jdbc.update("update app.report_assessment set revision = ?, reason = ?, updated_at = ? where report_id = ?",
-                nextRevision, decision.reason(), now, reportId);
+        jdbc.update("""
+                update app.report_assessment set revision = ?, reason = ?, updated_at = ?,
+                    payment_review_reason = case when ? then null else payment_review_reason end
+                where report_id = ?
+                """, nextRevision, decision.reason(), now, !"doubt".equals(decision.state()), reportId);
         jdbc.update("update app.report set validation_state = ?, screening_reason = ? where id = ?",
                 decision.state(), screeningReason, reportId);
         var snapshot = store.read(reportId);
@@ -80,7 +102,7 @@ public class AssessmentDecision {
                 values (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
                 """, UUID.randomUUID(), reportId, nextRevision, origin, actorId, decision.state(), decision.reason(), store.json(snapshot), ValidationRules.VERSION, now);
         recordQualification(assessment, decision, actorId, now);
-        if ("validated".equals(assessment.state()) && "rejected".equals(decision.state())) {
+        if ("rejected".equals(decision.state()) && ("validated".equals(assessment.state()) || "doubt".equals(assessment.state()))) {
             jdbc.update("""
                     update app.draw_ticket ticket set excluded_at = ?
                     where ticket.report_id = ? and ticket.excluded_at is null

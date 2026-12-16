@@ -159,6 +159,7 @@ public class PaymentTransfers {
 
     private Claim reserve(UUID statement, UUID line, String operator, UUID request, UUID actor, boolean exceptional, boolean selection) {
         var source = source(statement, line);
+        if (source.direct()) throw new ReportRejected("reward-group-blocked", 409);
         if (source.exceptional() != exceptional) throw new ReportRejected("exception-payment-route", 409);
         requireEligible(source, actor, null);
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -172,12 +173,12 @@ public class PaymentTransfers {
     private Line source(UUID statement, UUID line) {
         var candidates = jdbc.query("""
                 select l.prime_id, l.amount, l.phone, l.released, s.status, s.authorized_by, p.declarant_id,
-                       p.phone = l.phone and n.phone = l.phone and n.state = 'ready' as same_beneficiary, s.exceptional, p.report_id, l.amount = p.amount as same_amount
+                       p.phone = l.phone and n.phone = l.phone and n.state = 'ready' as same_beneficiary, s.exceptional, p.report_id, l.amount = p.amount as same_amount, s.direct, s.id
                 from app.payment_statement_line l join app.payment_statement s on s.id = l.statement_id
                 join app.prime p on p.id = l.prime_id left join app.payout_number n on n.declarant_id = p.declarant_id
                 where l.id = ? and (?::uuid is null or s.id = ?)
                 """, (r,n) -> new Line(r.getObject(1, UUID.class), r.getBigDecimal(2), r.getString(3), r.getBoolean(4),
-                        r.getString(5), r.getObject(6, UUID.class), r.getString(7), r.getBoolean(8), r.getBoolean(9), r.getObject(10, UUID.class), r.getBoolean(11)), line, statement, statement);
+                        r.getString(5), r.getObject(6, UUID.class), r.getString(7), r.getBoolean(8), r.getBoolean(9), r.getObject(10, UUID.class), r.getBoolean(11), r.getBoolean(12), r.getObject(13, UUID.class)), line, statement, statement);
         if (candidates.isEmpty() || candidates.getFirst().released()) throw new ReportRejected("payment-line", 404);
         return candidates.getFirst();
     }
@@ -257,6 +258,36 @@ public class PaymentTransfers {
         return insert(null, new BigDecimal("5000.00"), phone, operator, request, actor);
     }
 
+    // Called after creating the immutable statement and its lines in the caller's transaction.
+    Transfer queueGroup(UUID anchor, BigDecimal total, String phone, String operator, UUID request, UUID actor) {
+        if (!properties.sandbox()) limits.reserve(total);
+        return insert(anchor, total, phone, operator, request, actor).transfer();
+    }
+
+    private void requireGroup(Line source, Transfer transfer) {
+        beneficiaries.requireGroupCapacity(source.declarant(), 0);
+        BigDecimal total = jdbc.query("""
+                select sum(l.amount)
+                from app.payment_statement_line l join app.prime p on p.id=l.prime_id
+                join app.report r on r.id=p.report_id
+                where l.statement_id=?
+                having bool_and(not l.released and p.status='approved' and r.validation_state='validated'
+                    and p.declarant_id=? and btrim(r.reporter_user_id) is not distinct from p.declarant_id
+                    and l.amount=p.amount and l.phone=? and p.phone is not distinct from l.phone
+                    and btrim(r.reporter_phone) is not distinct from l.phone
+                    and not exists (select 1 from app.claimed_invoice_match m where m.report_id=r.id)
+                    and not exists (select 1 from app.report_assessment a where a.report_id=r.id and a.unique_invoice='duplicate')
+                    and not exists (select 1 from app.duplicate_alert d where (d.report_id=r.id or d.other_report_id=r.id)
+                        and (d.status='open' or (d.status='confirmed' and d.priority_report_id<>r.id)))
+                    and not exists (select 1 from app.payment_statement_line pl join app.payment_attempt a on a.line_id=pl.id
+                        where pl.prime_id=p.id and a.result='paid' and a.reference_code not like 'SIM-%'))
+                """, (rs) -> rs.next() ? rs.getBigDecimal(1) : null, source.statement(), source.declarant(), source.phone());
+        if (total == null || total.compareTo(transfer.amount()) != 0 || Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from app.prime p join app.report r on r.id=p.report_id
+                    where p.declarant_id=? and p.status<>'withdrawn' and nullif(btrim(r.reporter_phone),'')<>?)
+                """, Boolean.class, source.declarant(), source.phone()))) throw new ReportRejected("reward-group-blocked", 409);
+    }
+
     private Claim insert(UUID line, BigDecimal amount, String phone, String operator, UUID request, UUID actor) {
         if (!properties.configured()) throw new ReportRejected("payment-not-configured", 503);
         var provider = ArakaProperties.provider(operator);
@@ -294,7 +325,8 @@ public class PaymentTransfers {
             try {
                 var source = source(null, current.lineId());
                 requireEligible(source, current.actorId(), current.id());
-                if (source.amount().compareTo(current.amount()) != 0
+                if (source.direct()) requireGroup(source, current);
+                if ((!source.direct() && source.amount().compareTo(current.amount()) != 0)
                         || !current.wallet().equals(ArakaProperties.wallet(source.phone()))) {
                     throw new ReportRejected("payment-beneficiary", 409);
                 }
@@ -380,10 +412,13 @@ public class PaymentTransfers {
         if ("production".equals(current.environment()) && "paid".equals(outcome.state()) && current.lineId() != null) {
             var statements = jdbc.queryForList("""
                     insert into app.payment_attempt (id, statement_id, line_id, operator, result, reference_code, actor_id, recorded_at)
-                    select ?, l.statement_id, l.id, ?, 'paid', ?, ?, current_timestamp from app.payment_statement_line l where l.id = ?
-                    on conflict (id) do nothing returning statement_id
-                    """, UUID.class, current.id(), "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
-                    current.reference(), current.actorId(), current.lineId());
+                    select case when l.id=t.line_id then t.id else gen_random_uuid() end,
+                           l.statement_id, l.id, ?, 'paid', t.reference, t.actor_id, current_timestamp
+                    from app.payment_transfer t join app.payment_line_transfer detail on detail.id=t.id
+                    join app.payment_statement_line l on l.id=detail.line_id
+                    where t.id=? returning statement_id
+                    """, UUID.class, "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
+                    current.id());
             if (!statements.isEmpty()) paymentSms.paid(statements.getFirst(), current.lineId());
         }
     }
@@ -442,6 +477,6 @@ public class PaymentTransfers {
                 r.getTimestamp("started_at").toInstant(), r.getTimestamp("updated_at").toInstant());
     }
     private record Line(UUID prime, BigDecimal amount, String phone, boolean released, String status, UUID authorizedBy, String declarant,
-            boolean sameBeneficiary, boolean exceptional, UUID report, boolean sameAmount) { }
+            boolean sameBeneficiary, boolean exceptional, UUID report, boolean sameAmount, boolean direct, UUID statement) { }
     private record ExceptionalOrder(UUID statement, UUID line, String provider, UUID actor) { }
 }
