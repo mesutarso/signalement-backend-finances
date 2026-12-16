@@ -6,6 +6,12 @@ Dans **SIGNALEMENT FACNO / production**, l’application **Backend Signalements 
 
 Avant de pousser sur cette branche, vérifier le journal de production et les lots en cours pour éviter d’interrompre un versement. La migration V58 accompagne les paiements par déclarant. Vérifier le commit, le résultat du déploiement et la fin des migrations dans Coolify avant de publier le frontend. Conserver les ressources PostgreSQL et Redis existantes du serveur 2.
 
+### Vérification de la livraison V58
+
+1. Dans **Deployment Logs**, contrôler la source du déploiement et le SHA sur la branche de production. Si le déploiement est déjà en cours, attendre sa fin.
+2. Dans **Runtime Logs**, vérifier la migration Flyway vers la version 58 et le démarrage de Spring Boot. Une construction réussie ne garantit pas le démarrage du serveur.
+3. Après mise en ligne du frontend, vérifier en lecture seule le bilan de production et la liste des factures validées non payées dans **Paiements → Récompenses**. Éviter tout virement ou SMS de test en production.
+
 ## Ancienne installation Docker Compose
 
 Les indications ci-dessous décrivent la pile historique. Sur le serveur 2, les services sont des ressources distinctes et le frontend joint le backend via `signalements-backend-prod:8080`.
