@@ -45,6 +45,15 @@ public class TransferPayments {
         return transfers.reserveTest(phone, operator, request, actor).transfer();
     }
 
+    @PreAuthorize("hasAuthority('payment.execute')")
+    public java.util.List<PaymentTransfers.Transfer> sendSelection(UUID requestId, java.util.List<PaymentTransfers.Selection> selection, UUID actor) {
+        var claims = transfers.reserveSelection(requestId, selection, actor);
+        for (var claim : claims) {
+            if (claim.created()) audit.allowed(actor, "payment-transfer", "transfer", claim.transfer().id().toString());
+        }
+        return claims.stream().map(PaymentTransfers.Claim::transfer).toList();
+    }
+
     private void submit(UUID id) {
         var transfer = transfers.claimSend(id);
         if (transfer == null) return;

@@ -75,7 +75,16 @@ public class ReadAuditQuery {
                         entry.details())).toList(),
                 requested,
                 SIZE,
-                total == null ? 0 : total);
+                total == null ? 0 : total, recentActivity());
+    }
+
+    private AuditPageResponse.Activity recentActivity() {
+        return jdbc.queryForObject("""
+                select count(*) filter (where action='login' and result='refused'),
+                       count(*) filter (where action in ('operational-export','taxpayer-report-pdf') and result='allowed'),
+                       count(*) filter (where action='login' and result='allowed')
+                  from app.audit_entry where recorded_at >= current_timestamp - interval '15 minutes'
+                """, (row, index) -> new AuditPageResponse.Activity(row.getLong(1), row.getLong(2), row.getLong(3)));
     }
 
     private java.util.Map<UUID, String> names(java.util.List<UUID> ids) {

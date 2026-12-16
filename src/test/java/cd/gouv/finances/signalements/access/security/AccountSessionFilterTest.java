@@ -15,6 +15,27 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetailsService;
 
 class AccountSessionFilterTest {
+    @Test
+    void financialPollingDoesNotRenewAnIdleSession() throws Exception {
+        var account = new AccountUserDetails(UUID.randomUUID(), "pay", "hash", Role.PAYMASTER, true, true);
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(account, null, account.getAuthorities()));
+        var service = mock(UserDetailsService.class);
+        when(service.loadUserByUsername("pay")).thenReturn(account);
+        var request = new MockHttpServletRequest("GET", "/api/payment-transfers/webhook-health");
+        var session = request.getSession();
+        var activity = AccountSessionFilter.class.getName() + ".activity";
+        var timestamp = System.currentTimeMillis() - 60000L;
+        session.setAttribute(activity, timestamp);
+        var filter = new AccountSessionFilter(service);
+        filter.doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
+        assertThat(session.getMaxInactiveInterval()).isEqualTo(1800);
+        assertThat(session.getAttribute(activity)).isEqualTo(timestamp);
+        session.setAttribute(activity, timestamp - 1800000L);
+        var response = new MockHttpServletResponse();
+        filter.doFilter(request, response, new MockFilterChain());
+        assertThat(response.getStatus()).isEqualTo(401);
+    }
+
     @AfterEach
     void clearContext() { SecurityContextHolder.clearContext(); }
 

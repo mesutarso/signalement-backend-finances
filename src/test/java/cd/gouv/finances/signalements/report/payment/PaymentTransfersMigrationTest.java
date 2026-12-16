@@ -86,8 +86,14 @@ class PaymentTransfersMigrationTest {
                 ArakaProperties.Mode.PRODUCTION, true);
         var production = store(jdbc, registry, properties);
         var rewards = new ReadRewardsQuery(jdbc, properties);
-        var journal = new ReadPaymentJournal(jdbc, properties, org.mockito.Mockito.mock(PaymentBalanceMonitor.class));
+        var journal = new ReadPaymentJournal(jdbc, properties, org.mockito.Mockito.mock(PaymentBalanceMonitor.class), new PaymentLimits(jdbc, registry));
         assertThat(journal.read("sandbox", null, 0).entries().total()).isZero();
+        var overview = new ReadPaymentOverview(jdbc);
+        var initial = overview.read(null, null, "standard", "ready", 0);
+        assertThat(initial.totals()).isEqualTo(new ReadPaymentOverview.Totals(0, 5000, 5000, 0, 0, 0));
+        assertThat(initial.entries().items()).extracting(ReadPaymentOverview.Entry::id).containsExactly(prime);
+        assertThat(overview.read(null, null, "exception", "outstanding", 0).entries().total()).isZero();
+        assertThat(overview.read(java.time.LocalDate.now().plusDays(7), null, null, "outstanding", 0).entries().total()).isZero();
         var firstOrder = new PaymentTransfers.RewardOrder(line, null, "production", "mpesa");
         assertThat(rewards.execute(0, actor, true).items().getFirst().payment().state()).isEqualTo("ready");
         assertThatThrownBy(() -> production.reserveReward(UUID.randomUUID(), firstOrder, actor))
@@ -98,19 +104,44 @@ class PaymentTransfersMigrationTest {
         assertThatThrownBy(() -> production.reserveReward(prime, firstOrder, authorizer))
                 .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("payment-separation"));
 
+        assertThatThrownBy(() -> production.reserveSelection(UUID.randomUUID(), List.of(
+                new PaymentTransfers.Selection(prime, firstOrder),
+                new PaymentTransfers.Selection(UUID.randomUUID(), firstOrder)), actor)).isInstanceOf(ReportRejected.class);
+        var limits = new PaymentLimits(jdbc, registry);
+        assertThat(limits.budget().committed()).isZero();
+        assertThat(limits.budget().daily()).isEqualTo(5000000);
+        var tooLarge = List.of(new PaymentTransfers.Selection(prime, firstOrder));
+        jdbc.update("update app.payment_limits set batch=4999");
+        assertThatThrownBy(() -> production.reserveSelection(UUID.randomUUID(), tooLarge, actor))
+                .isInstanceOfSatisfying(ReportRejected.class, e -> assertThat(e.code()).isEqualTo("payment-batch-limit"));
+        assertThat(limits.budget().committed()).isZero();
+        jdbc.update("update app.payment_limits set daily=5000000, batch=5000000");
+        assertThat(journal.health().stale()).isTrue();
+        var batch = UUID.randomUUID();
+        var selection = List.of(new PaymentTransfers.Selection(prime, firstOrder));
         PaymentTransfers.Claim first;
         try (var pool = Executors.newFixedThreadPool(2)) {
             var results = pool.invokeAll(List.<java.util.concurrent.Callable<PaymentTransfers.Claim>>of(
-                    () -> production.reserveReward(prime, firstOrder, actor),
-                    () -> production.reserveReward(prime, firstOrder, actor)));
+                    () -> production.reserveSelection(batch, selection, actor).getFirst(),
+                    () -> production.reserveSelection(batch, selection, actor).getFirst()));
             var left = results.get(0).get();
             var right = results.get(1).get();
             assertThat(left.transfer().reference()).isEqualTo(right.transfer().reference());
             assertThat(left.created()).isNotEqualTo(right.created());
             first = left.created() ? left : right;
         }
+        jdbc.update("update app.payment_transfer set started_at=now()-interval '2 days' where id=?", first.transfer().id());
+        assertThat(limits.budget().committed()).isEqualByComparingTo(first.transfer().amount());
+        assertThat(journal.batch("production", batch)).extracting(ReadPaymentJournal.Entry::id)
+                .containsExactly(first.transfer().id());
+        assertThat(journal.batch("sandbox", batch)).isEmpty();
+        assertThatThrownBy(() -> production.reserveSelection(UUID.randomUUID(), selection, actor))
+                .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("payment-request-conflict"));
+        assertThat(overview.read(null, null, null, "pending", 0).totals().pending()).isEqualTo(5000);
         assertThat(production.claimSend(first.transfer().id()).state()).isEqualTo("submitting");
+        assertThat(limits.budget().committed()).isEqualByComparingTo(first.transfer().amount());
         production.submitted(first.transfer().id(), ArakaResult.failed("declined"));
+        assertThat(limits.budget().committed()).isZero();
         assertThat(journal.read(null, "failed", 0).counts().failed()).isEqualTo(1);
         assertThat(journal.read(null, "failed", 0).entries().items()).singleElement()
                 .satisfies(entry -> assertThat(entry.retryable()).isTrue());
@@ -139,6 +170,7 @@ class PaymentTransfersMigrationTest {
         production.submitted(claim.transfer().id(),ArakaResult.unknown("network-uncertain"));
         assertThat(journal.read(null, "failed", 0).entries().total()).isZero();
         assertThat(journal.read(null, null, 0).counts().unknown()).isEqualTo(1);
+        assertThat(overview.read(null, null, null, "uncertain", 0).totals().uncertain()).isEqualTo(5000);
         assertThat(production.reserveFailed(first.transfer().id(), actor).created()).isFalse();
         assertThatThrownBy(() -> production.reserveFailed(claim.transfer().id(), actor))
                 .isInstanceOfSatisfying(ReportRejected.class, error -> assertThat(error.code()).isEqualTo("payment-retry-not-failed"));
@@ -167,6 +199,14 @@ class PaymentTransfersMigrationTest {
                 Boolean.class, claim.transfer().id())).isTrue();
         assertThat(new PrimeGuard(jdbc).paid(prime)).isTrue();
         assertThat(journal.read(null, null, 0).counts().paid()).isEqualTo(1);
+        assertThat(overview.read(null, null, null, "paid", 0).totals())
+                .isEqualTo(new ReadPaymentOverview.Totals(5000, 0, 0, 0, 0, 0));
+        assertThat(limits.budget().committed()).isEqualByComparingTo("5000");
+        jdbc.update("""
+                update app.payment_transfer set dispatched_at=date_trunc('day',now(),'Africa/Kinshasa')-interval '1 second'
+                where id=?
+                """, claim.transfer().id());
+        assertThat(limits.budget().committed()).isZero();
         assertThat(journal.history("production", prime)).extracting(ReadPaymentJournal.Entry::state)
                 .containsExactly("paid", "failed");
         assertThat(rewards.execute(0, actor, true).items().getFirst().payment().state()).isEqualTo("paid");
@@ -186,7 +226,7 @@ class PaymentTransfersMigrationTest {
 
     private static PaymentTransfers store(JdbcTemplate jdbc,BeneficiaryRegistry registry,ArakaProperties properties) {
         var target = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry), new PrimeGuard(jdbc),
-                properties, Clock.systemUTC(), org.mockito.Mockito.mock(PaymentSmsNotifications.class));
+                properties, Clock.systemUTC(), org.mockito.Mockito.mock(PaymentSmsNotifications.class), new PaymentLimits(jdbc, registry));
         var proxy=new ProxyFactory(target);proxy.setProxyTargetClass(true);
         var advice=new TransactionInterceptor();advice.setTransactionManager(new JdbcTransactionManager(jdbc.getDataSource()));
         advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());proxy.addAdvice(advice);

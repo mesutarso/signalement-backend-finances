@@ -107,7 +107,8 @@ class ImportReportsCommandTest {
                         ]}
                         """, MediaType.APPLICATION_JSON));
         facno.expect(requestTo(containsString("/GetImage/available")))
-                .andRespond(withSuccess(new byte[] {1}, MediaType.IMAGE_PNG));
+                .andRespond(withSuccess(java.util.Base64.getDecoder().decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ZkAAAAASUVORK5CYII="), MediaType.IMAGE_PNG));
         when(storeReport.execute(any())).thenAnswer(invocation -> {
             SourcedReport report = invocation.getArgument(0);
             var storedPhotos = report.photos().stream().filter(photo -> photo.content().length > 0).count();

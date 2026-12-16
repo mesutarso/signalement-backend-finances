@@ -38,17 +38,29 @@ public class ReadRewardsQuery {
     @PreAuthorize("hasAnyAuthority('reward.read', 'payment.execute')")
     @Transactional(readOnly = true)
     public RewardPageResponse execute(int page, UUID actor, boolean paymentOnly) {
-        var requested = Math.max(page, 0);
+        return execute(page, actor, paymentOnly, "recent");
+    }
+
+    @PreAuthorize("hasAnyAuthority('reward.read', 'payment.execute')")
+    @Transactional(readOnly = true)
+    public RewardPageResponse execute(int page, UUID actor, boolean paymentOnly, String sort) {
+        var order = switch (sort) {
+            case "amount-desc" -> "amount desc, recorded_at desc, id";
+            case "amount-asc" -> "amount asc, recorded_at desc, id";
+            case "recent" -> "recorded_at desc, id";
+            default -> throw new ReportRejected("validation", 400);
+        };
         var filter = paymentOnly ? AUTHORIZED_REWARDS : "";
         var total = jdbc.queryForObject("select count(*) from app.prime where report_id is not null " + filter, Long.class);
+        var requested = (int) Math.max(0, Math.min(page, Math.max(0, total - 1) / SIZE));
         var environment = araka.sandbox() ? "sandbox" : "production";
         var rows = jdbc.query("""
                 select id, amount, status, phone, recorded_at, report_id,
                        (select reference_code from app.report where id = app.prime.report_id)
                 from app.prime where report_id is not null %s
-                order by recorded_at desc, id
+                order by %s
                 limit ? offset ?
-                """.formatted(filter), (row, number) -> map(row), SIZE, requested * (long) SIZE);
+                """.formatted(filter, order), (row, number) -> map(row), SIZE, requested * (long) SIZE);
         return new RewardPageResponse(responses(rows, actor, environment), requested, SIZE, total == null ? 0 : total,
                 environment, araka.configured());
     }

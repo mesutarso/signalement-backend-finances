@@ -54,3 +54,32 @@ Validation locale : images frontend/backend construites ; quatre services sains 
 ## Livraison du 19 novembre 2026 — complétion des factures
 
 La migration additive V49 rattache chaque SMS de nouvelle photo à sa demande. Déployer le backend avant le frontend, après sauvegarde PostgreSQL. Le nouveau moteur reclasse les pièces illisibles ou sans NIF parmi les dossiers à compléter, en réutilisant les lectures disponibles. Les protections des paiements en cours et des dossiers historiques sont conservées. Le frontend précédent doit être remplacé avec cette livraison : la confirmation TVA requiert désormais une référence de contrôle.
+
+## Sécurité des paiements et des pièces
+
+Les migrations V56 et V57 ajoutent les plafonds, l’état du contrôle Araka et le suivi des sélections. Déployer le serveur applicatif avant l’interface, après vérification des lots en cours. Les versions antérieures du serveur ne contrôlent pas les plafonds. Éviter que deux versions traitent des ordres simultanément pendant la bascule.
+
+### Plafonds de production
+
+Dans **Paiements → Journal → Modifier les plafonds**, un administrateur peut régler séparément les deux montants. Valeurs initiales de 5 000 000 CDF par jour et de 5 000 000 CDF par lot. Saisir des entiers positifs. Le plafond du lot ne peut pas excéder celui du jour. Le journal conserve l’auteur et les valeurs avant et après modification.
+
+Le calcul regroupe tous les opérateurs, de minuit à minuit à Kinshasa. Il inclut les ordres du jour envoyés, en attente ou incertains et les ordres encore en file, même réservés la veille. Un refus définitif libère le montant. Une baisse de plafond n’annule aucun engagement existant. Le serveur refuse intégralement toute nouvelle sélection qui dépasse le disponible. Les essais en environnement sandbox sont exclus.
+
+### Réception des confirmations
+
+En production active, une requête signée sans ordre financier vérifie le trajet public vers le webhook environ chaque minute. Après trois échecs consécutifs, une alerte apparaît pour les utilisateurs autorisés à consulter les paiements. Le premier contrôle réussi clôt l’incident. Les deux transitions figurent dans le journal. Un contrôle absent depuis quatre minutes et les ordres non résolus sans notification depuis quinze minutes sont signalés séparément.
+
+Une sonde réussie confirme l’accessibilité du point de réception. Elle ne démontre pas qu’Araka émet ses propres notifications. En cas d’incident, consulter les opérations en attente et vérifier leur statut avant toute relance. Aucune alerte externe n’est envoyée. Si la plateforme entière est arrêtée, consulter le journal à la reprise.
+
+### Renouvellement des accès
+
+1. Inventorier les titulaires des jetons Coolify, des comptes du serveur retiré, de l’OCR, de FACNO, d’Unikron et d’Araka. Vérifier les droits et les derniers usages auprès du propriétaire de chaque service.
+2. Préparer les clés de remplacement dans le gestionnaire de secrets. Les injecter uniquement à l’exécution. Procéder service par service, vérifier la lecture ou le statut avec le nouvel accès puis révoquer l’ancien chez le fournisseur. Consigner la date et le responsable, sans la valeur du secret.
+3. Pour une rotation planifiée du webhook, configurer la nouvelle clé dans `ARAKA_WEBHOOK_SECRET` et l’ancienne dans `ARAKA_WEBHOOK_PREVIOUS_SECRET`. Fournir une échéance ISO 8601 UTC dans `ARAKA_WEBHOOK_PREVIOUS_UNTIL`, au maximum 24 h après le démarrage. Mettre à jour Araka, vérifier la réception, puis retirer les deux variables temporaires. En cas de fuite, révoquer immédiatement la clé concernée sans période de transition.
+
+### Contrôles d’exploitation
+
+- Pour les comptes ayant accès aux paiements, la session expire après 30 minutes d’inactivité ou deux heures au total. Les sondes de suivi ne renouvellent pas le délai.
+- Le journal présente les connexions et exports des 15 dernières minutes. Examiner à partir de cinq refus de connexion ou dix exports. Ces indicateurs ne suspendent pas les utilisateurs.
+- Les nouveaux imports acceptent les formats JPEG, PNG et WebP dans la limite de 5 Mio par photo. Les fichiers refusés restent à récupérer. Les originaux existants sont conservés. Faire valider la durée de conservation, les destinataires des exports et les conditions du prestataire OCR avant toute purge.
+- Contrôler les propositions hebdomadaires de Dependabot et les constructions des images avant publication. Aucune fusion automatique.

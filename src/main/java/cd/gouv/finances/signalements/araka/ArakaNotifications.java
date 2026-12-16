@@ -48,6 +48,11 @@ public class ArakaNotifications {
             return HttpStatus.BAD_REQUEST;
         }
         if (envelope == null || !envelope.isObject()) return HttpStatus.BAD_REQUEST;
+        // Signed availability checks have no business reference and never enter the payment inbox.
+        if (envelope.size() == 1 && nonce.equals(envelope.path("probe").asText(""))) {
+            jdbc.queryForObject("select count(*) from app.webhook_health where name='araka'", Integer.class);
+            return HttpStatus.NO_CONTENT;
+        }
         var data = envelope.path("data");
         var reference = ArakaResponse.text(data, "externalReference");
         var systemId = ArakaResponse.text(data, "systemReference");
@@ -107,7 +112,11 @@ public class ArakaNotifications {
         try {
             var mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(webhook.secret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            return MessageDigest.isEqual(mac.doFinal(body), Base64.getDecoder().decode(signature));
+            var actual = Base64.getDecoder().decode(signature);
+            if (MessageDigest.isEqual(mac.doFinal(body), actual)) return true;
+            if (!webhook.rotationActive(clock.instant())) return false;
+            mac.init(new SecretKeySpec(webhook.previousSecret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return MessageDigest.isEqual(mac.doFinal(body), actual);
         } catch (GeneralSecurityException | IllegalArgumentException invalid) {
             return false;
         }

@@ -6,5 +6,7 @@ public record AuditPageResponse(
         List<AuditEntryResponse> entries,
         int page,
         int size,
-        long total) {
+        long total,
+        Activity activity) {
+    public record Activity(long refused, long exports, long logins) { }
 }

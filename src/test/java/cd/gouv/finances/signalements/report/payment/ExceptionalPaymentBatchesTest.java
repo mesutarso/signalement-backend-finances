@@ -86,10 +86,10 @@ class ExceptionalPaymentBatchesTest {
                 ArakaProperties.Mode.PRODUCTION, true);
         var reports = new ReadExceptionRegime(jdbc, properties);
         var transferStore = new PaymentTransfers(jdbc, registry, new RewardPaymentGuard(jdbc, registry),
-                new PrimeGuard(jdbc), properties, clock, mock(PaymentSmsNotifications.class));
+                new PrimeGuard(jdbc), properties, clock, mock(PaymentSmsNotifications.class), new PaymentLimits(jdbc, registry));
         var transfers = transactional(jdbc, transferStore, PaymentTransfers.class);
         var service = new ExceptionalPaymentBatches(jdbc, reports, registry, primes, null, null,
-                mock(AuditEntryRepository.class), properties, mock(PaymentSmsNotifications.class), clock);
+                mock(AuditEntryRepository.class), properties, mock(PaymentSmsNotifications.class), new PaymentLimits(jdbc, registry), clock);
         var batches = transactional(jdbc, service, ExceptionalPaymentBatches.class);
 
         var period = new ReadExceptionRegime.Period(LocalDate.parse("2026-11-01"), LocalDate.parse("2026-11-02"));
@@ -98,6 +98,15 @@ class ExceptionalPaymentBatchesTest {
         assertThat(candidates).extracting(ReadExceptionRegime.Candidate::id).containsExactly(second, first);
         var orders = List.of(order(candidates.getFirst(), "orange"), order(candidates.getLast(), "mpesa"));
         var request = new ExceptionalPaymentBatches.Request(UUID.randomUUID(), "production", "Motif de recette", orders);
+        var limits = transactional(jdbc, new PaymentLimits(jdbc, registry), PaymentLimits.class);
+        assertThatThrownBy(() -> limits.configure(1, 2, 0, actor)).isInstanceOf(ReportRejected.class);
+        limits.configure(10000, 9999, 0, actor);
+        assertThatThrownBy(() -> batches.authorize(request, actor))
+                .isInstanceOfSatisfying(ReportRejected.class, e -> assertThat(e.code()).isEqualTo("payment-batch-limit"));
+        assertThat(limits.budget().committed()).isZero();
+        assertThatThrownBy(() -> limits.configure(10000, 10000, 0, actor))
+                .isInstanceOfSatisfying(ReportRejected.class, e -> assertThat(e.code()).isEqualTo("payment-limits-stale"));
+        limits.configure(10000, 10000, 1, actor);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var results = pool.invokeAll(List.<java.util.concurrent.Callable<ExceptionalPaymentBatches.Batch>>of(
                     () -> batches.authorize(request, actor), () -> batches.authorize(request, actor)));
@@ -105,6 +114,9 @@ class ExceptionalPaymentBatchesTest {
             assertThat(results.getFirst().get()).isEqualTo(expected);
             assertThat(results.getLast().get()).isEqualTo(expected);
         }
+        assertThat(limits.budget().remaining()).isZero();
+        assertThatThrownBy(() -> limits.reserve(java.math.BigDecimal.ONE))
+                .isInstanceOfSatisfying(ReportRejected.class, e -> assertThat(e.code()).isEqualTo("payment-daily-limit"));
         assertThat(reports.candidates(period)).isEmpty();
         assertThat(reports.page(period, 0).items()).extracting(ReadExceptionRegime.Report::paymentState).containsExactly("queued", "queued");
         assertThatThrownBy(() -> batches.authorize(request, UUID.randomUUID()))
@@ -124,6 +136,7 @@ class ExceptionalPaymentBatchesTest {
         jdbc.update("update app.report set validation_state = 'rejected' where id = ?", second);
         var claims = transfers.exceptionDue().stream().map(transfers::claimException).filter(java.util.Objects::nonNull).toList();
         assertThat(claims).hasSize(1);
+        assertThat(limits.budget().remaining()).isEqualByComparingTo("5000");
         assertThat(transfers.exceptionDue()).isEmpty();
         var sent = claims.getFirst().transfer();
         assertThat(sent.lineId()).isEqualTo(line);
