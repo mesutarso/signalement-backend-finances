@@ -32,7 +32,7 @@ public class RecheckScreening {
                       join app.payment_attempt pay on pay.line_id=l.id where p.report_id=r.id
                       and pay.result='paid' and pay.reference_code not like 'SIM-%')
                     and not exists(select 1 from app.prime p join app.payment_statement_line l on l.prime_id=p.id
-                      join app.payment_transfer t on t.line_id=l.id where p.report_id=r.id
+                      join app.payment_line_transfer t on t.line_id=l.id where p.report_id=r.id
                       and t.environment='production' and t.state in ('queued', 'submitting','pending','unknown')))
                 """, Boolean.class, id, cutoff(), cutoff(), cutoff(), ValidationRules.VERSION);
         if (!Boolean.TRUE.equals(eligible)) return;

@@ -40,7 +40,7 @@ public class ReadExceptionRegime {
                     case
                         when exists (select 1 from app.payment_statement_line pl join app.payment_attempt pa on pa.line_id = pl.id
                             where pl.prime_id = p.id and pa.result = 'paid' and pa.reference_code not like 'SIM-%%') then 'paid'
-                        when exists (select 1 from app.payment_statement_line pl join app.payment_transfer pt on pt.line_id = pl.id
+                        when exists (select 1 from app.payment_statement_line pl join app.payment_line_transfer pt on pt.line_id = pl.id
                             where pl.prime_id = p.id and pt.environment = 'production'
                               and pt.state in ('queued', 'submitting', 'pending', 'unknown', 'paid')) then
                             case when t.state in ('queued', 'submitting', 'pending', 'unknown', 'paid') then t.state else 'pending' end
@@ -80,7 +80,7 @@ public class ReadExceptionRegime {
                     order by recorded_at desc, id desc limit 1
                 ) q on true
                 left join lateral (
-                    select id, state, reference from app.payment_transfer where line_id = l.id and environment = ?
+                    select id, state, reference from app.payment_line_transfer where line_id = l.id and environment = ?
                     order by started_at desc, id desc limit 1
                 ) t on true
                 left join lateral (

@@ -65,6 +65,8 @@ public class OrganizeDrawCommand {
                 join app.report report on report.id = ticket.report_id
                 left join app.beneficiary_account account on account.declarant_id = btrim(report.reporter_user_id)
                 where ticket.kind = ? and ticket.period_start = ? and ticket.excluded_at is null
+                  and not exists (select 1 from app.report_assessment a where a.report_id=ticket.report_id
+                      and a.payment_review_reason is not null)
                 order by ticket.report_reference, ticket.id
                 """, (row, number) -> new Holder(row.getObject(1, UUID.class), row.getString(2), row.getString(3)), drawKind, period);
         if (tickets.isEmpty()) {

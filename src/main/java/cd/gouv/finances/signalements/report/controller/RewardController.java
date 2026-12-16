@@ -3,6 +3,9 @@ package cd.gouv.finances.signalements.report.controller;
 import cd.gouv.finances.signalements.access.security.AccountUserDetails;
 import cd.gouv.finances.signalements.audit.command.RecordAudit;
 import cd.gouv.finances.signalements.report.dto.PayoutPageResponse;
+import cd.gouv.finances.signalements.report.payment.DeclarantRewards;
+import cd.gouv.finances.signalements.report.payment.DirectRewardPayments;
+import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import cd.gouv.finances.signalements.report.dto.RewardPageResponse;
 import cd.gouv.finances.signalements.report.dto.PrimeReviewBody;
 import cd.gouv.finances.signalements.report.dto.RewardResponse;
@@ -33,6 +36,33 @@ public class RewardController {
     private final ReadPayoutNumbersQuery readPayoutNumbersQuery;
     private final ReviewPrimeCommand reviewPrimeCommand;
     private final RecordAudit recordAudit;
+
+    private final DeclarantRewards declarants;
+    private final DirectRewardPayments directPayments;
+
+    @GetMapping("/api/rewards/declarants")
+    public DeclarantRewards.Page groups(@RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "recent") String sort, @AuthenticationPrincipal AccountUserDetails account) {
+        return declarants.list(page, sort, account.hasPermission("report.identity") || account.hasPermission("payment.execute"));
+    }
+
+    @GetMapping("/api/rewards/declarants/{report}/reports")
+    public ReadAdministrationReports.Page<DeclarantRewards.Report> reports(@PathVariable UUID report,
+            @RequestParam(defaultValue = "0") int page) {
+        return declarants.reports(report, page);
+    }
+
+    @PostMapping("/api/rewards/declarants/{report}/pay")
+    public DirectRewardPayments.Receipt pay(@PathVariable UUID report, @Valid @RequestBody DirectRewardPayments.Order order,
+            @AuthenticationPrincipal AccountUserDetails account) {
+        return directPayments.pay(report, order, account.getAccountId());
+    }
+
+    @PostMapping("/api/rewards/declarants/{report}/return")
+    public void returnForVerification(@PathVariable UUID report, @Valid @RequestBody DirectRewardPayments.Return request,
+            @AuthenticationPrincipal AccountUserDetails account) {
+        directPayments.returnForVerification(report, request, account.getAccountId());
+    }
 
     @GetMapping("/api/payout-numbers")
     @Operation(summary = "Lists the recorded declarant payout numbers without starting a payment")

@@ -30,7 +30,7 @@ public class ReplayImportedReports {
                     join app.payment_attempt pay on pay.line_id = l.id
                     where pr.report_id = r.id and pay.result = 'paid' and pay.reference_code not like 'SIM-%')
                   and not exists (select 1 from app.prime pr join app.payment_statement_line l on l.prime_id = pr.id
-                    join app.payment_transfer t on t.line_id = l.id
+                    join app.payment_line_transfer t on t.line_id = l.id
                     where pr.report_id = r.id and t.environment = 'production' and t.state in ('queued', 'submitting','pending','unknown'))
                 order by r.imported_at, r.id limit 25
                 """, (row, n) -> row.getObject(1, UUID.class), cutoff, cutoff);

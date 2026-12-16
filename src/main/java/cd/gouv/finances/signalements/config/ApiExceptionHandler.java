@@ -96,7 +96,7 @@ public class ApiExceptionHandler {
             Map.entry("letter-dispatch", "Validez le courrier puis renseignez sa date d'envoi et la référence du bordereau."),
             Map.entry("beneficiary-evidence", "Renseignez le dossier du bénéficiaire et le justificatif contrôlé."),
             Map.entry("beneficiary-locked", "Ce compte est déjà rattaché à un bénéficiaire vérifié. Son identité ne peut pas être remplacée."),
-            Map.entry("beneficiary-unverified", "Vérifiez l'identité du bénéficiaire dans Situation du déclarant avant d'approuver sa prime."),
+            Map.entry("beneficiary-unverified", "Vérifiez l'identité du bénéficiaire dans Situation du déclarant avant le paiement."),
             Map.entry("beneficiary-ceiling", "Cette récompense dépasserait le plafond du bénéficiaire, tous comptes et versions confondus."),
             Map.entry("points-declarant", "Le déclarant n'est pas identifiable."),
             Map.entry("points-duplicate", "Ce signalement n'a pas la priorité sur l'opération."),
@@ -193,6 +193,8 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ReportRejected.class)
     ResponseEntity<ApiError> reportRejected(ReportRejected rejected) {
         var workflowMessage = switch (rejected.code()) {
+            case "reward-group-stale" -> "Les factures à payer ont changé. Actualisez la liste avant de continuer.";
+            case "reward-group-blocked" -> "Ces factures ne peuvent plus être payées ensemble. Vérifiez le détail du déclarant.";
             case "payment-not-configured" -> "Le service de paiement est indisponible.";
             case "payment-recipient-blocked" -> "Ce numéro et cet opérateur ne sont pas autorisés pour les essais.";
             case "payment-request-conflict" -> "Cette demande correspond déjà à un autre versement.";

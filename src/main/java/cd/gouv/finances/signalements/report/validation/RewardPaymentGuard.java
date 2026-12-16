@@ -25,7 +25,8 @@ public class RewardPaymentGuard {
         beneficiaries.lock();
         var invalid = jdbc.queryForObject("""
                 select exists(select 1 from app.prime p left join app.report r on r.id = p.report_id
-                  where p.id = ? and (p.report_id is null or p.status <> 'approved' or r.validation_state <> 'validated'))
+                  where p.id = ? and (p.report_id is null or p.status <> 'approved' or r.validation_state <> 'validated'
+                    or exists(select 1 from app.claimed_invoice_match m where m.report_id=p.report_id)))
                 """, Boolean.class, primeId);
         if (Boolean.TRUE.equals(invalid)) throw new ReportRejected("reward-validation", 409);
     }

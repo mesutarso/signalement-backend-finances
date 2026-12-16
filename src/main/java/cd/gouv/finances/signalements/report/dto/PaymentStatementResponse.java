@@ -10,6 +10,7 @@ public record PaymentStatementResponse(
         String reference,
         String status,
         boolean exceptional,
+        boolean direct,
         int total,
         Instant preparedAt,
         Instant controlledAt,
