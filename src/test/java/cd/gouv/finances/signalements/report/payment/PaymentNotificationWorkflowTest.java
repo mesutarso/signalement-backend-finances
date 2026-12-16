@@ -148,8 +148,7 @@ class PaymentNotificationWorkflowTest {
         transfers.applyNotification(inbox.due().getFirst(), inbox);
         assertThat(transfers.read(disputed.id()).code()).isEqualTo("proof-mismatch");
         assertThat(jdbc.queryForObject("select count(*) from app.payment_attempt", Integer.class)).isEqualTo(1);
-        var receipt = "FACNO RDC : Vous avez reçu 5 000 FC pour 1 signalement validé de factures non normalisées "
-                + "(5 000 FC par signalement validé). Merci pour votre vigilance !";
+        var receipt = "Récompenses FACNO\nVous avez reçu 5 000 FC pour 1 signalement validé. Merci et continuez à signaler!";
         assertThat(jdbc.queryForObject("select body from app.payment_sms where kind='paid'", String.class)).isEqualTo(receipt);
 
         jdbc.update("update app.payment_sms set available_at=now() where kind='paid'");

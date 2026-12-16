@@ -2,10 +2,11 @@ package cd.gouv.finances.signalements.report.payment;
 
 import cd.gouv.finances.signalements.araka.ArakaProperties;
 import cd.gouv.finances.signalements.sms.SmsResult;
+import cd.gouv.finances.signalements.sms.SmsText;
 import cd.gouv.finances.signalements.sms.UnikronProperties;
 import cd.gouv.finances.signalements.sms.UnikronSmsGateway;
-import java.util.Locale;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,8 +33,7 @@ public class PaymentSmsNotifications {
             )
             select declarant_id, min(phone), min(reference_code), sum(amount), coalesce(sum(amount) filter (where paid), 0),
                    count(distinct report_id), count(distinct report_id) filter (where confirmed),
-                   coalesce(sum(amount) filter (where confirmed), 0),
-                   bool_and(amount = 5000 and report_id is not null) filter (where confirmed)
+                   coalesce(sum(amount) filter (where confirmed), 0)
             from eligible group by declarant_id having count(distinct phone)=1
             """;
     private final JdbcTemplate jdbc;
@@ -42,7 +42,7 @@ public class PaymentSmsNotifications {
     private final UnikronSmsGateway gateway;
 
     private record Summary(String declarant, String phone, String reference, long total, long paid,
-            long invoices, long paidInvoices, long transferred, boolean standardRate) { }
+            long invoices, long paidInvoices, long transferred) { }
     private record Delivery(UUID id, String recipient, String body) { }
 
     void authorized(UUID statementId) {
@@ -62,7 +62,7 @@ public class PaymentSmsNotifications {
     private List<Summary> summaries(UUID statementId, UUID lineId, UUID transferId) {
         return jdbc.query(SUMMARIES, (row, index) -> new Summary(row.getString(1), row.getString(2), row.getString(3),
                 row.getLong(4), row.getLong(5), row.getLong(6), row.getLong(7),
-                row.getLong(8), row.getBoolean(9)), transferId, statementId, lineId, lineId);
+                row.getLong(8)), transferId, statementId, lineId, lineId);
     }
 
     private void enqueue(UUID statementId, Summary summary, UUID transferId) {
@@ -88,10 +88,8 @@ public class PaymentSmsNotifications {
         var count = summary.paidInvoices();
         var amount = String.format(Locale.ROOT, "%,d", summary.transferred()).replace(',', ' ');
         var label = count == 1 ? "signalement validé" : "signalements validés";
-        var reports = count > 0 ? " pour " + count + " " + label + " de factures non normalisées" : "";
-        // Older rewards may have a different rate. Never announce an amount that was not paid.
-        var rate = summary.standardRate() ? " (5 000 FC par signalement validé)" : "";
-        return "FACNO RDC : Vous avez reçu " + amount + " FC" + reports + rate + ". Merci pour votre vigilance !";
+        var reports = count > 0 ? " pour " + count + " " + label : "";
+        return SmsText.PAYMENT_TITLE + "Vous avez reçu " + amount + " FC" + reports + ". Merci et continuez à signaler!";
     }
 
     @Scheduled(fixedDelayString = "${app.payments.araka.sms-delay:10000}")

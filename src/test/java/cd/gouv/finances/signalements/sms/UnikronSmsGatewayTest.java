@@ -138,9 +138,8 @@ class UnikronSmsGatewayTest {
         var endpoint = "https://sms.example.invalid/api/v2/sms/send";
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
-        var text = "FACNO RDC : Vous avez reçu 995 000 FC pour 199 signalements validés de factures non normalisées "
-                + "(5 000 FC par signalement validé). Merci pour votre vigilance !";
-        var json = "{\"number\":\"+243827243119\",\"text\":\"" + text + "\",\"sender\":\"FACNO RDC\"}";
+        var text = "Récompenses FACNO\nVous avez reçu 995 000 FC pour 199 signalements validés. Merci et continuez à signaler!";
+        var json = "{\"number\":\"+243827243119\",\"text\":\"" + text.replace("\n", "\\n") + "\",\"sender\":\"FACNO RDC\"}";
         server.expect(requestTo(endpoint)).andExpect(content().contentType("application/json;charset=UTF-8"))
                 .andExpect(content().bytes(json.getBytes(StandardCharsets.UTF_8)))
                 .andRespond(withSuccess("""
@@ -148,8 +147,10 @@ class UnikronSmsGatewayTest {
                         """, MediaType.APPLICATION_JSON));
         var gateway = new UnikronSmsGateway(new UnikronProperties(endpoint, null, "fixture-key", null, null),
                 builder.build(), new UnikronConfiguration().unikronCircuitBreaker(), new ObjectMapper());
-        assertThat(gateway.send(UnikronProperties.TEST_PHONE, text).code()).isEqualTo("invalid-message");
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, "x".repeat(101)).code()).isEqualTo("invalid-message");
         assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, "x".repeat(161)).code()).isEqualTo("invalid-message");
+        assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, text + "\nAutre ligne").code()).isEqualTo("invalid-message");
+        assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, "Récompenses FACNO\n").code()).isEqualTo("invalid-message");
         assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, text).status()).isEqualTo("accepted");
         server.verify();
     }

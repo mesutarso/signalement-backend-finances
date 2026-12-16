@@ -129,7 +129,7 @@ class DirectRewardPaymentsTest {
         assertThat(jdbc.queryForObject("select count(distinct reference_code) from app.payment_attempt", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("select confirmed_amount from app.payment_sms where kind='paid'", Long.class)).isEqualTo(17500);
         assertThat(jdbc.queryForObject("select body from app.payment_sms where kind='paid'", String.class))
-                .contains("17 500 FC pour 3 signalements validés").doesNotContain("par signalement");
+                .isEqualTo("Récompenses FACNO\nVous avez reçu 17 500 FC pour 3 signalements validés. Merci et continuez à signaler!");
         assertThat(rewards.list(0,"recent",true, "").total()).isOne();
         assertThat(rewards.list(0,"recent",true, "").items()).noneMatch(g -> "person".equals(g.name()));
         assertThat(rewards.reports(first, 0).total()).isZero();
@@ -300,8 +300,7 @@ class DirectRewardPaymentsTest {
         tx.executeWithoutResult(status -> transfers.submitted(receipt.id(), confirmed));
         tx.executeWithoutResult(status -> transfers.submitted(receipt.id(), confirmed));
         assertThat(jdbc.queryForObject("select body from app.payment_sms where transfer_id=?", String.class, receipt.id()))
-                .isEqualTo("FACNO RDC : Vous avez reçu 10 000 FC pour 2 signalements validés de factures non normalisées "
-                        + "(5 000 FC par signalement validé). Merci pour votre vigilance !");
+                .isEqualTo("Récompenses FACNO\nVous avez reçu 10 000 FC pour 2 signalements validés. Merci et continuez à signaler!");
     }
 
     private DeclarantRewards.Group group() {
