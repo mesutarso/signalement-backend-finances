@@ -83,6 +83,13 @@ public class FacnoReportSource implements ReportSource {
         return new SourcedPage(List.copyOf(reports), lastPage(page, reports.size(), pageSize));
     }
 
+    public List<SourcedPhoto> fetchPhotos(String reportUid) {
+        var key = apiKey();
+        var problem = readJson("/GetProblem/{uid}", key, reportUid);
+        if (!reportUid.equals(text(problem, "uid"))) throw new ReportRejected("source", 502);
+        return photos(reportUid, child(problem, "invoiceProblemImages"), key);
+    }
+
     private SourcedReport report(JsonNode problem, LocalDate start, LocalDate end, String key) {
         var uid = text(problem, "uid");
         if (uid == null) {

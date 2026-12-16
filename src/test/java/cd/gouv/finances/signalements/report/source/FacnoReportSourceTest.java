@@ -123,4 +123,23 @@ class FacnoReportSourceTest {
                 .isInstanceOf(ReportRejected.class).hasMessage("circuit-open");
         server.verify();
     }
+
+    @Test
+    void targetedRecoveryChecksTheReturnedIdentityBeforeReadingImages() {
+        server.expect(requestTo("https://facno.test/GetProblem/r1"))
+                .andRespond(withSuccess("{\"uid\":\"other\",\"invoiceProblemImages\":[\"p1\"]}", MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> source.fetchPhotos("r1")).isInstanceOf(ReportRejected.class);
+        server.verify();
+    }
+
+    @Test
+    void targetedRecoveryUsesOnlyTheDetailAndItsMissingPhotos() {
+        server.expect(requestTo("https://facno.test/GetProblem/r1"))
+                .andExpect(header("x-api-key", "test-key"))
+                .andRespond(withSuccess("{\"uid\":\"r1\",\"invoiceProblemImages\":[\"p1\"]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://facno.test/GetImage/p1"))
+                .andRespond(withSuccess(new byte[]{1,2}, MediaType.IMAGE_JPEG));
+        assertThat(source.fetchPhotos("r1").getFirst().content()).containsExactly(1, 2);
+        server.verify();
+    }
 }

@@ -128,6 +128,10 @@ public class Report {
         this.state = assigneeId == null ? "pending" : "assigned";
     }
 
+    public boolean needsPhotoRecovery() {
+        return "facno".equals(source) && (photos.isEmpty() || Boolean.FALSE.equals(sourcePhotosComplete));
+    }
+
     public boolean addPhoto(ReportPhoto photo) {
         if (photos.stream().anyMatch(existing -> existing.getExternalId().equals(photo.getExternalId()))) {
             return false;
