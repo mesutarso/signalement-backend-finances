@@ -1,12 +1,14 @@
 # Backend et données — Coolify
 
-Le raccordement à l’application OCR privée est décrit dans la section [Déploiement automatique](#déploiement-automatique).
-
-Source : `https://github.com/mesutarso/signalement-backend-finances.git`, branche `main`.
-
 ## Déploiement automatique
 
-L’application est reliée à la GitHub App déjà installée dans Coolify. **Deploy on push (webhooks)** est activé : un push sur `main` déclenche la construction du backend et la mise à jour de la stack existante. Vérifier le SHA du commit et le résultat dans les journaux de déploiement. Les volumes PostgreSQL et Redis et les alias privés sont conservés.
+Dans **SIGNALEMENT FACNO / production**, l’application **Backend Signalements - Production** suit la branche `production/serveur-2` du [dépôt backend](https://github.com/mesutarso/signalement-backend-finances). Dans **Git Source**, conserver `HEAD` comme **Commit SHA**. Dans **Advanced → Auto deploy**, sélectionner **Deploy on push (webhooks)**.
+
+Avant de pousser sur cette branche, vérifier le journal de production et les lots en cours pour éviter d’interrompre un versement. La migration V58 accompagne les paiements par déclarant. Vérifier le commit, le résultat du déploiement et la fin des migrations dans Coolify avant de publier le frontend. Conserver les ressources PostgreSQL et Redis existantes du serveur 2.
+
+## Ancienne installation Docker Compose
+
+Les indications ci-dessous décrivent la pile historique. Sur le serveur 2, les services sont des ressources distinctes et le frontend joint le backend via `signalements-backend-prod:8080`.
 
 Le backend et l’OCR restent privés ; seul le frontend possède un domaine public. Les variables `HERDYS_OCR_BASE_URL=http://signalements-ocr:5000/ocr`, `HERDYS_OCR_API_TOKEN`, `HERDYS_OCR_MODEL=mistral` et `HERDYS_OCR_TIMEOUT=200s` sont configurées dans Coolify. Les valeurs secrètes ne doivent pas être publiées dans Git.
 
