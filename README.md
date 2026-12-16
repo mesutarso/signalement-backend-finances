@@ -45,7 +45,7 @@ Le client réutilise sa connexion HTTP, avec un délai de connexion de 3 seconde
 
 Un message transmis ou de résultat incertain ne peut pas être renvoyé par un double clic. Après une interruption, un envoi sans résultat reste à confirmer. La migration V45 conserve les brouillons et ajoute uniquement leur état courant d’envoi. Le statut « Transmis » correspond à l’acceptation par le fournisseur. La réception sur le téléphone doit être confirmée séparément.
 
-Pour Unikron v2, configurer `UNIKRON_ENDPOINT=https://unikron.tech/api/v2/sms/send` et `UNIKRON_APP_KEY`. Le client transmet la clé dans l’en-tête Bearer et accepte l’envoi lorsque le résultat indique `SUBMITTED` avec un identifiant SMS pour le numéro demandé. La configuration v0.2 utilise `UNIKRON_USER_NAME` et envoie les champs `username`, `app_key`, `tel`, `message` et `from`. L’application limite les messages à 100 caractères et l’expéditeur à 11 caractères. [Contrat v2](https://unikron.tech/doc-v2) · [Contrat v0.2](https://unikron.tech/doc/v0.2)
+Pour Unikron v2, configurer `UNIKRON_ENDPOINT=https://unikron.tech/api/v2/sms/send` et `UNIKRON_APP_KEY`. Le client transmet la clé dans l’en-tête Bearer et accepte l’envoi lorsque le résultat indique `SUBMITTED` avec un identifiant SMS pour le numéro demandé. La configuration v0.2 utilise `UNIKRON_USER_NAME` et envoie les champs `username`, `app_key`, `tel`, `message` et `from`. L’application accepte jusqu’à 160 caractères pour les SMS de paiement, 100 pour les autres messages et 11 pour l’expéditeur. [Contrat v2](https://unikron.tech/doc-v2) · [Contrat v0.2](https://unikron.tech/doc/v0.2)
 
 Exécuter `./mvnw clean verify`, puis `python scripts/recette_sms.py --api-version v2 --runtime <configuration privée de recette>` pour tester le parcours avec un simulateur local. Le test réel `UnikronLiveTest` effectue un seul envoi si `UNIKRON_LIVE_TEST` désigne l’un des deux numéros autorisés et les variables Unikron sont présentes dans l’environnement du processus. Réserver son activation à une recette manuelle.
 
@@ -67,7 +67,9 @@ Le rapprochement reprend par référence après une interruption. Les consultati
 
 La route publique `/notification` transmet les notifications Araka signées au backend. Le rapprochement applique la même vérification pour les notifications et le suivi par référence. Le journal indique le solde, les montants par opérateur, les ordres en attente depuis plus de 30 minutes et les SMS à vérifier.
 
-En production, les SMS sont préparés une seule fois à l’autorisation de l’état et regroupés par déclarant lors des versements confirmés. Un versement partiel indique le montant versé et le reste dû. Le suivi SMS se fait indépendamment du versement.
+En production, l’autorisation d’un état classique conserve son avis de mise en paiement. Chaque versement confirmé déclenche un seul reçu FACNO RDC en UTF-8 pour les signalements couverts par ce versement. Le reçu précise le tarif de 5 000 FC si toutes ces primes sont à ce tarif. Les anciens dossiers à tarif différent conservent le montant réellement versé. Les tentatives en attente, refusées ou sans preuve valide ne déclenchent aucun reçu.
+
+Les agents habilités à lire et à examiner les signalements retrouvent les renvois de Récompenses dans **Paiements → Factures renvoyées**. La route `GET /api/reports/payment-returns?page=0` liste uniquement les renvois qui attendent une décision. La revalidation rétablit la prime initiale et le rejet maintient son exclusion.
 
 Les résultats sandbox restent dans `payment_transfer` et ne soldent aucune récompense, n’alimentent aucun indicateur de paiement réel et ne déclenchent aucun SMS. En production, un résultat confirmé inscrit une seule preuve dans le registre des paiements. Les corrections et changements du numéro bénéficiaire sont bloqués pendant un versement de production en cours ou incertain.
 

@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.report.controller;
 
+import cd.gouv.finances.signalements.access.security.AccountUserDetails;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.Analysis;
@@ -8,10 +9,12 @@ import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.Comp
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.Declarant;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.Page;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.Payment;
+import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.ReturnedInvoice;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports.UpdateRevision;
 import cd.gouv.finances.signalements.report.validation.AnalysisJobs;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -28,6 +31,12 @@ public class AdministrationReportsController {
     @GetMapping("/api/report-updates")
     public UpdateRevision revision() {
         return query.revision();
+    }
+
+    @GetMapping("/api/reports/payment-returns")
+    public Page<ReturnedInvoice> returnedInvoices(@RequestParam(defaultValue = "0") int page,
+                                                  @AuthenticationPrincipal AccountUserDetails account) {
+        return query.returnedInvoices(page, account.hasPermission("report.identity"));
     }
 
     @GetMapping("/api/declarants/overview")

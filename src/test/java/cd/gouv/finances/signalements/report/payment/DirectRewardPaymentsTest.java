@@ -57,12 +57,14 @@ class DirectRewardPaymentsTest {
                 var flyway = Flyway.configure().dataSource(source).load();
                 flyway.migrate();
                 assertThat(flyway.info().applied()).anyMatch(m -> "58".equals(m.getVersion().getVersion()));
+                assertThat(flyway.info().applied()).anyMatch(m -> "59".equals(m.getVersion().getVersion()));
                 jdbc = new JdbcTemplate(source);
                 tx = new TransactionTemplate(new JdbcTransactionManager(source));
                 configure(false);
                 exercise();
                 partialPayments();
                 searchDeclarants();
+                groupedReceipt();
             } finally {
                 statement.execute("drop database " + database);
             }
@@ -126,6 +128,8 @@ class DirectRewardPaymentsTest {
         assertThat(count("payment_attempt")).isEqualTo(3);
         assertThat(jdbc.queryForObject("select count(distinct reference_code) from app.payment_attempt", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("select confirmed_amount from app.payment_sms where kind='paid'", Long.class)).isEqualTo(17500);
+        assertThat(jdbc.queryForObject("select body from app.payment_sms where kind='paid'", String.class))
+                .contains("17 500 FC pour 3 signalements validés").doesNotContain("par signalement");
         assertThat(rewards.list(0,"recent",true, "").total()).isOne();
         assertThat(rewards.list(0,"recent",true, "").items()).noneMatch(g -> "person".equals(g.name()));
         assertThat(rewards.reports(first, 0).total()).isZero();
@@ -155,9 +159,23 @@ class DirectRewardPaymentsTest {
         invoice("person", 5000);
         var unpaid = group();
         assertThat(unpaid.amount()).isEqualTo(11500);
+        assertThat(administration.returnedInvoices(0, true).items()).isEmpty();
+        jdbc.update("""
+                insert into app.user_account(id,username,password_hash,role,enabled,failed_attempts,created_at)
+                values (?, 'gestionnaire', 'fixture', 'PAYMASTER', true, 0, now())
+                """, actor);
         tx.executeWithoutResult(status -> payments.returnForVerification(first,
                 new DirectRewardPayments.Return(unpaid.version(), "Vérifier la facture"), actor));
         tx.executeWithoutResult(status -> decisions.apply(fourth, "automatic", null));
+        var returned = administration.returnedInvoices(0, true);
+        assertThat(returned.total()).isEqualTo(4);
+        assertThat(returned.items()).allSatisfy(item -> {
+            assertThat(item.reason()).isEqualTo("Vérifier la facture");
+            assertThat(item.returnedBy()).isEqualTo("gestionnaire");
+            assertThat(item.returnedAt()).isNotNull();
+            assertThat(item.declarant()).isEqualTo("person");
+        });
+        assertThat(administration.returnedInvoices(0, false).items()).allMatch(item -> item.declarant() == null);
         assertThat(rewards.list(0,"recent",true, "").total()).isOne();
         assertThat(rewards.reports(first, 0).items()).filteredOn(r -> "doubt".equals(r.outcome())).hasSize(4)
                 .allMatch(r -> "Vérifier la facture".equals(r.reason()));
@@ -172,7 +190,13 @@ class DirectRewardPaymentsTest {
         var decision = new AssessmentResolution(1, "validate", "non-normalized");
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> review.decide(copy, decision, agent)))
                 .hasMessage("assessment-duplicate-review");
+        assertThat(administration.returnedInvoices(0, true).total()).isEqualTo(4);
         tx.executeWithoutResult(status -> review.decide(fourth, decision, agent));
+        assertThat(administration.returnedInvoices(0, true).total()).isEqualTo(3);
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> review.decide(fourth, decision, agent))).hasMessage("stale");
+        tx.executeWithoutResult(status -> review.decide(copy, new AssessmentResolution(1, "reject", "duplicate"), agent));
+        assertThat(administration.returnedInvoices(0, true).items()).hasSize(2)
+                .noneMatch(item -> item.reportId().equals(fourth) || item.reportId().equals(copy));
         assertThat(group().amount()).isEqualTo(6500);
         assertThat(group().validated()).isOne();
         configure(true);
@@ -261,6 +285,23 @@ class DirectRewardPaymentsTest {
         assertThat(rewards.list(0, "recent", true, "partial").items()).isEmpty();
         assertThat(rewards.list(1, "recent", true, "decoy").items()).hasSize(1);
         assertThat(rewards.list(0, "recent", true, "+243810000001").total()).isEqualTo(23);
+    }
+
+    private void groupedReceipt() {
+        invoice("receipt", 5000);
+        invoice("receipt", 5000);
+        invoice("receipt", 5000);
+        var group = rewards.list(0, "recent", true, "receipt").items().getFirst();
+        var order = new DirectRewardPayments.Order(group.version(), "production", "mpesa", 2);
+        var receipt = tx.execute(status -> payments.pay(group.reportId(), order, actor));
+        assertThat(tx.execute(status -> transfers.claimSend(receipt.id()).amount()).intValueExact()).isEqualTo(10000);
+        assertThat(jdbc.queryForObject("select count(*) from app.payment_sms where transfer_id=?", Integer.class, receipt.id())).isZero();
+        var confirmed = new ArakaResult("paid", "approved", "receipt-proof", false, true);
+        tx.executeWithoutResult(status -> transfers.submitted(receipt.id(), confirmed));
+        tx.executeWithoutResult(status -> transfers.submitted(receipt.id(), confirmed));
+        assertThat(jdbc.queryForObject("select body from app.payment_sms where transfer_id=?", String.class, receipt.id()))
+                .isEqualTo("FACNO RDC : Vous avez reçu 10 000 FC pour 2 signalements validés de factures non normalisées "
+                        + "(5 000 FC par signalement validé). Merci pour votre vigilance !");
     }
 
     private DeclarantRewards.Group group() {

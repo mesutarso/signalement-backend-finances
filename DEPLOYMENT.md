@@ -4,13 +4,13 @@
 
 Dans **SIGNALEMENT FACNO / production**, l’application **Backend Signalements - Production** suit la branche `production/serveur-2` du [dépôt backend](https://github.com/mesutarso/signalement-backend-finances). Dans **Git Source**, conserver `HEAD` comme **Commit SHA**. Dans **Advanced → Auto deploy**, sélectionner **Deploy on push (webhooks)**.
 
-Avant de pousser sur cette branche, vérifier le journal de production et les lots en cours pour éviter d’interrompre un versement. La migration V58 accompagne les paiements par déclarant. Vérifier le commit, le résultat du déploiement et la fin des migrations dans Coolify avant de publier le frontend. Conserver les ressources PostgreSQL et Redis existantes du serveur 2.
+Avant de pousser sur cette branche, vérifier le journal de production et les lots en cours pour éviter d’interrompre un versement. La migration V59 élargit le champ du texte des SMS et associe chaque nouveau reçu au versement confirmé. Vérifier le commit, le résultat du déploiement et la fin des migrations dans Coolify avant de publier le frontend. Conserver les ressources PostgreSQL et Redis existantes du serveur 2.
 
-### Vérification de la livraison V58
+### Vérification de la livraison V59
 
 1. Dans **Deployment Logs**, contrôler la source du déploiement et le SHA sur la branche de production. Si le déploiement est déjà en cours, attendre sa fin.
-2. Dans **Runtime Logs**, vérifier la migration Flyway vers la version 58 et le démarrage de Spring Boot. Une construction réussie ne garantit pas le démarrage du serveur.
-3. Après mise en ligne du frontend, vérifier en lecture seule le bilan de production et la liste des factures validées non payées dans **Paiements → Récompenses**. Éviter tout virement ou SMS de test en production.
+2. Dans **Runtime Logs**, vérifier la migration Flyway vers la version 59 et le démarrage de Spring Boot. Une construction réussie ne garantit pas le démarrage du serveur.
+3. Après mise en ligne du frontend, vérifier en lecture seule le bilan de production et les listes **Paiements → Récompenses** et **Paiements → Factures renvoyées**. Éviter tout virement ou SMS de test en production.
 
 ## Ancienne installation Docker Compose
 
@@ -30,7 +30,7 @@ Pour Araka Merchant API v1, configurer `ARAKA_PUBLIC_KEY`, `ARAKA_SECRET_KEY` et
 
 Pour recevoir les notifications, activer leur signature dans le portail Araka et configurer la même valeur dans `ARAKA_WEBHOOK_SECRET` côté backend. Renseigner `ARAKA_NOTIFICATION_URL=https://signalement-facno.io/notification` sur le backend et déployer le frontend qui expose cette route. L’application vérifie la signature et conserve la notification avant de répondre `204`. Le rapprochement par référence continue pour les notifications manquantes. Le seuil d’alerte du solde est configurable avec `ARAKA_LOW_BALANCE_CDF`.
 
-Configurer `UNIKRON_APP_KEY` et, si nécessaire, `UNIKRON_SENDER_ID` dans Coolify. Le Compose de production sélectionne Unikron v2 et le mode production. L’envoi d’un SMS se fait depuis une action du portail. Le bouton de test est réservé au mode développement.
+Configurer `UNIKRON_APP_KEY` et, si nécessaire, `UNIKRON_SENDER_ID` dans Coolify. Le Compose de production sélectionne Unikron v2 et le mode production. Les reçus de paiement sont envoyés automatiquement après confirmation. Le bouton de test est réservé au mode développement.
 
 La livraison inclut les migrations V44 (validation et récompenses configurables) et V45 (état courant des envois SMS). Sauvegarder la base avant leur application. Déployer le backend puis le frontend, puis vérifier la connexion, la file agent, les dossiers à vérifier, `/recompenses`, `/regles` et `/messages`. Les anciennes routes `/points` et `/primes` sont supprimées.
 

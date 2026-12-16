@@ -70,7 +70,7 @@ class PaymentNotificationWorkflowTest {
         var clock = Clock.fixed(Instant.parse("2026-12-15T11:00:00Z"), ZoneOffset.UTC);
         var production = new ArakaProperties(URI.create("https://fixture.invalid"), "fixture", "fixture", ArakaProperties.Mode.PRODUCTION, true);
         var smsGateway = mock(UnikronSmsGateway.class);
-        when(smsGateway.send(eq(PHONE), anyString())).thenReturn(
+        when(smsGateway.sendPayment(eq(PHONE), anyString())).thenReturn(
                 new SmsResult("accepted", "accepted", 200), new SmsResult("unavailable", "circuit-open", null),
                 new SmsResult("accepted", "accepted", 200));
         var sms = new PaymentSmsNotifications(jdbc, production,
@@ -109,6 +109,7 @@ class PaymentNotificationWorkflowTest {
         var sent = transfers.reserveLine(statement, first, "mpesa", UUID.randomUUID(), actor).transfer();
         assertThat(transfers.claimSend(sent.id())).isNotNull();
         transfers.submitted(sent.id(), ArakaResult.unknown("network-uncertain"));
+        assertThat(jdbc.queryForObject("select count(*) from app.payment_sms where kind='paid'", Integer.class)).isZero();
         var body = notification(sent.reference(), "TXN-FIRST", 5000);
         var nonce = UUID.randomUUID().toString().replace("-", "");
         var now = Long.toString(clock.instant().getEpochSecond());
@@ -147,8 +148,9 @@ class PaymentNotificationWorkflowTest {
         transfers.applyNotification(inbox.due().getFirst(), inbox);
         assertThat(transfers.read(disputed.id()).code()).isEqualTo("proof-mismatch");
         assertThat(jdbc.queryForObject("select count(*) from app.payment_attempt", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select body from app.payment_sms where kind='paid'", String.class))
-                .contains("01/12-15/12", "1 fact. payées", "5000 CDF versés", "Reste 10000 CDF");
+        var receipt = "FACNO RDC : Vous avez reçu 5 000 FC pour 1 signalement validé de factures non normalisées "
+                + "(5 000 FC par signalement validé). Merci pour votre vigilance !";
+        assertThat(jdbc.queryForObject("select body from app.payment_sms where kind='paid'", String.class)).isEqualTo(receipt);
 
         jdbc.update("update app.payment_sms set available_at=now() where kind='paid'");
         sms.deliver();
@@ -158,7 +160,15 @@ class PaymentNotificationWorkflowTest {
         sms.deliver();
         assertThat(jdbc.queryForObject("select status from app.payment_sms where kind='paid'", String.class)).isEqualTo("accepted");
         assertThat(jdbc.queryForObject("select count(*) from app.payment_transfer", Integer.class)).isEqualTo(3);
-        verify(smsGateway, times(3)).send(eq(PHONE), anyString());
+        verify(smsGateway, times(3)).sendPayment(eq(PHONE), anyString());
+        verify(smsGateway, times(2)).sendPayment(PHONE, receipt);
+
+        // A second transfer on the same statement has its own receipt, even at the same amount.
+        var retry = transfers.reserveLine(statement, second, "mpesa", UUID.randomUUID(), actor).transfer();
+        assertThat(transfers.claimSend(retry.id())).isNotNull();
+        transfers.submitted(retry.id(), new ArakaResult("paid", "approved", "TXN-SECOND", false, true));
+        assertThat(jdbc.queryForList("select body from app.payment_sms where kind='paid'", String.class))
+                .containsExactly(receipt, receipt);
     }
 
     private static UUID seedLine(JdbcTemplate jdbc, UUID statement, UUID actor, String suffix, LocalDate date) {

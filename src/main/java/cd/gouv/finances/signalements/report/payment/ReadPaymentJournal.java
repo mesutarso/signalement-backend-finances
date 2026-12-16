@@ -34,7 +34,8 @@ public class ReadPaymentJournal {
                         where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='ready') end as ready_sms,
                     case when t.environment='production' then (select m.status from app.payment_sms m
                         where m.statement_id=s.id and m.declarant_id=p.declarant_id and m.kind='paid'
-                        order by m.confirmed_amount desc limit 1) end as paid_sms,
+                          and (m.transfer_id=t.id or m.transfer_id is null)
+                        order by m.transfer_id is null, m.confirmed_amount desc limit 1) end as paid_sms,
                     t.state='failed' and not l.released and not s.exceptional and not s.direct and s.status='authorized' as retryable,
                     row_number() over (partition by l.prime_id order by t.started_at desc, t.id desc) as attempt_number
                 from app.payment_transfer t

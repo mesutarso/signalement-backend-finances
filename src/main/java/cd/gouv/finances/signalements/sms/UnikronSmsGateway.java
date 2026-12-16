@@ -6,6 +6,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import lombok.extern.slf4j.Slf4j;
@@ -36,9 +37,17 @@ public class UnikronSmsGateway {
     }
 
     public SmsResult send(String phone, String message) {
+        return send(phone, message, SmsText.LIMIT);
+    }
+
+    public SmsResult sendPayment(String phone, String message) {
+        return send(phone, message, SmsText.PAYMENT_LIMIT);
+    }
+
+    private SmsResult send(String phone, String message, int limit) {
         var digits = UnikronProperties.cleanPhone(phone);
         if (!properties.permitted(digits)) return SmsResult.unavailable("recipient-blocked");
-        if (!SmsText.valid(message)) return SmsResult.unavailable("invalid-message");
+        if (!SmsText.valid(message, limit)) return SmsResult.unavailable("invalid-message");
         if (!properties.configured()) return SmsResult.unavailable("not-configured");
         if (!capacity.tryAcquire()) return SmsResult.unavailable("busy");
         try {
@@ -47,7 +56,8 @@ public class UnikronSmsGateway {
             var body = mapper.writeValueAsBytes(v2
                     ? new V2Payload("+" + digits, message, properties.senderId())
                     : new Payload(properties.username(), properties.appKey(), digits, message, properties.senderId()));
-            var request = client.post().uri(endpoint).contentType(MediaType.APPLICATION_JSON).contentLength(body.length);
+            var request = client.post().uri(endpoint).contentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8))
+                    .contentLength(body.length);
             if (v2) request.headers(headers -> headers.setBearerAuth(properties.appKey()));
             return circuit.executeSupplier(() -> request.body(body).exchange((sent, response) -> {
                 int status = response.getStatusCode().value();
