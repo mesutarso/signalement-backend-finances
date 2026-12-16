@@ -419,7 +419,7 @@ public class PaymentTransfers {
                     where t.id=? returning statement_id
                     """, UUID.class, "MPESA".equals(current.provider()) ? "m-pesa" : current.provider().toLowerCase(java.util.Locale.ROOT),
                     current.id());
-            if (!statements.isEmpty()) paymentSms.paid(statements.getFirst(), current.lineId());
+            if (!statements.isEmpty()) paymentSms.paid(statements.getFirst(), current.lineId(), current.id());
         }
     }
 

@@ -7,6 +7,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -27,7 +28,7 @@ class UnikronSmsGatewayTest {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         server.expect(requestTo(ENDPOINT)).andExpect(method(HttpMethod.POST))
-                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(content().json("""
                         {"username":"fixture-user","app_key":"fixture-key","tel":"243827243119",
                          "message":"Message de recette","from":"FACNO RDC"}
@@ -129,6 +130,27 @@ class UnikronSmsGatewayTest {
         assertThat(rejected.storedStatus()).isEqualTo("failed");
         assertThat(gateway.send(UnikronProperties.TEST_PHONE, "Test"))
                 .isEqualTo(new SmsResult("unknown", "invalid-response", 200));
+        server.verify();
+    }
+
+    @Test
+    void sendsFullPaymentReceiptInUtf8WithoutChangingTheLimitForOtherMessages() {
+        var endpoint = "https://sms.example.invalid/api/v2/sms/send";
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var text = "FACNO RDC : Vous avez reçu 995 000 FC pour 199 signalements validés de factures non normalisées "
+                + "(5 000 FC par signalement validé). Merci pour votre vigilance !";
+        var json = "{\"number\":\"+243827243119\",\"text\":\"" + text + "\",\"sender\":\"FACNO RDC\"}";
+        server.expect(requestTo(endpoint)).andExpect(content().contentType("application/json;charset=UTF-8"))
+                .andExpect(content().bytes(json.getBytes(StandardCharsets.UTF_8)))
+                .andRespond(withSuccess("""
+                        {"status":"processed","results":[{"number":"+243827243119","status":"SUBMITTED","sms_id":"fixture"}]}
+                        """, MediaType.APPLICATION_JSON));
+        var gateway = new UnikronSmsGateway(new UnikronProperties(endpoint, null, "fixture-key", null, null),
+                builder.build(), new UnikronConfiguration().unikronCircuitBreaker(), new ObjectMapper());
+        assertThat(gateway.send(UnikronProperties.TEST_PHONE, text).code()).isEqualTo("invalid-message");
+        assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, "x".repeat(161)).code()).isEqualTo("invalid-message");
+        assertThat(gateway.sendPayment(UnikronProperties.TEST_PHONE, text).status()).isEqualTo("accepted");
         server.verify();
     }
 

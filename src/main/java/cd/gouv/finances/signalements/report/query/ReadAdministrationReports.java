@@ -4,6 +4,7 @@ import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.payment.RewardPaymentAmounts;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,8 +73,37 @@ public class ReadAdministrationReports {
     public record CompanyReport(UUID id, String title, LocalDateTime reportedAt, String outcome) { }
     public record CompanyDetails(Company company, Page<CompanyReport> reports) { }
     public record Payment(UUID reportId, String reference, int amount, String status, UUID statementId) { }
+    public record ReturnedInvoice(UUID reportId, String reference, String documentNumber, String sellerName,
+                                  String declarant, String reason, Instant returnedAt, String returnedBy) { }
     public record Analysis(boolean enabled, long queued, long running, long completed, long failed) { }
     public record UpdateRevision(String revision) { }
+
+    @PreAuthorize("hasAuthority('report.read') and hasAuthority('report.review')")
+    public Page<ReturnedInvoice> returnedInvoices(int requested, boolean showIdentity) {
+        // Reanalysis can change the current revision. Keep the original reason and
+        // author of the latest payment return until a new decision clears it.
+        return page("""
+                with returned as (
+                    select r.id, r.reference_code, a.document_number, a.seller_name,
+                        case when ? then r.reporter_name end as declarant, a.payment_review_reason,
+                        event.recorded_at, u.username
+                    from app.report_assessment a
+                    join app.report r on r.id = a.report_id
+                    join lateral (
+                        select e.actor_id, e.recorded_at from app.assessment_event e
+                        where e.report_id = r.id and e.origin = 'correction' and e.decision = 'doubt'
+                            and e.reason = a.payment_review_reason
+                        order by e.revision desc limit 1
+                    ) event on true
+                    left join app.user_account u on u.id = event.actor_id
+                    where a.payment_review_reason is not null and r.validation_state = 'doubt'
+                        and not exists (select 1 from app.paid_reward paid where paid.report_id = r.id)
+                )
+                """, "returned", "recorded_at, id", requested, (row, n) -> new ReturnedInvoice(
+                row.getObject("id", UUID.class), row.getString("reference_code"), row.getString("document_number"),
+                row.getString("seller_name"), row.getString("declarant"), row.getString("payment_review_reason"),
+                row.getTimestamp("recorded_at").toInstant(), row.getString("username")), showIdentity);
+    }
 
     @PreAuthorize("hasAnyAuthority('report.read', 'reward.read', 'payment.read')")
     public UpdateRevision revision() {
