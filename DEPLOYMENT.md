@@ -89,5 +89,13 @@ Une sonde réussie confirme l’accessibilité du point de réception. Elle ne d
 
 - Pour les comptes ayant accès aux paiements, la session expire après 30 minutes d’inactivité ou deux heures au total. Les sondes de suivi ne renouvellent pas le délai.
 - Le journal présente les connexions et exports des 15 dernières minutes. Examiner à partir de cinq refus de connexion ou dix exports. Ces indicateurs ne suspendent pas les utilisateurs.
-- Les nouveaux imports acceptent les formats JPEG, PNG et WebP dans la limite de 5 Mio par photo. Les fichiers refusés restent à récupérer. Les originaux existants sont conservés. Faire valider la durée de conservation, les destinataires des exports et les conditions du prestataire OCR avant toute purge.
+- Les imports acceptent JPEG, PNG, WebP, HEIC et HEIF dans la limite de 5 Mio et de 50 millions de pixels par photo. Les fichiers refusés restent à récupérer. Faire valider la durée de conservation, les destinataires des exports et les conditions du prestataire OCR avant toute purge.
 - Contrôler les propositions hebdomadaires de Dependabot et les constructions des images avant publication. Aucune fusion automatique.
+
+## Photos FACNO et récupération individuelle (V61)
+
+Le backend décode localement l’image principale HEIC ou HEIF. Le JPEG sans métadonnées sert à l’affichage, à la lecture OCR et aux exports. La table privée `app.report_photo_original` conserve les octets d’origine avec le même identifiant de photo. La détection des doublons utilise l’empreinte de l’original. La migration ajoute cette table et la colonne nullable `app.report.photo_recovery_issue` sans réécrire les dossiers.
+
+Dans **Signalements → Facture**, choisir **Traiter et récupérer les photos** sur un dossier disponible ou **Réessayer la récupération des photos** dans son propre traitement. Les dossiers clôturés exigent le droit d’import et gardent leur décision. Aucun SMS n’est envoyé par cette action. Une ancienne pièce HEIF déjà en base est convertie sur place en gardant son identifiant. Une photo absente de FACNO reste récupérable si elle est fournie plus tard.
+
+Le Dockerfile vérifie le décodage d’une mire HEIC synthétique à la construction. Hors Docker, utiliser Python 3.12 dans un environnement virtuel activé, installer `python3 -m pip install --only-binary=:all: -r src/main/python/requirements.txt`, puis exécuter `./mvnw clean verify -Dheif.test=true`. Les variables de recette PostgreSQL sont documentées dans VALIDATION.md.

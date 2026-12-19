@@ -130,7 +130,7 @@ public class FacnoReportSource implements ReportSource {
                 continue;
             }
             if (storedPhotoIndex.contains(reportUid, photoUid)) {
-                photos.add(new SourcedPhoto(photoUid, contentType(image), new byte[0], true));
+                photos.add(new SourcedPhoto(photoUid, contentType(image), new byte[0], true, null, null));
                 continue;
             }
             photos.add(readImage(photoUid, key));
@@ -159,9 +159,9 @@ public class FacnoReportSource implements ReportSource {
                         var first = input.read();
                         if (first < 0) return missingPhoto(uid);
                         int limit = first == 'd' ? ((InvoiceImage.MAX_BYTES + 2) / 3) * 4 + 128 : InvoiceImage.MAX_BYTES;
-                        if (response.getHeaders().getContentLength() > limit) return missingPhoto(uid);
+                        if (response.getHeaders().getContentLength() > limit) return SourcedPhoto.failed(uid, "oversized");
                         var tail = input.readNBytes(limit);
-                        if (tail.length >= limit) return missingPhoto(uid);
+                        if (tail.length >= limit) return SourcedPhoto.failed(uid, "oversized");
                         var body = new byte[tail.length + 1];
                         body[0] = (byte) first;
                         System.arraycopy(tail, 0, body, 1, tail.length);
@@ -275,15 +275,16 @@ public class FacnoReportSource implements ReportSource {
     }
 
     private static SourcedPhoto downloadedPhoto(String uid, MediaType type, byte[] content) {
-        if (content.length > InvoiceImage.MAX_BYTES) return missingPhoto(uid);
+        if (content.length > InvoiceImage.MAX_BYTES) return SourcedPhoto.failed(uid, "oversized");
+        if (HeifDecoder.matches(content)) return HeifDecoder.convert(uid, content);
         var mime = InvoiceImage.type(content);
         if (mime == null || (type != null && !MediaType.APPLICATION_OCTET_STREAM.equalsTypeAndSubtype(type)
-                && !type.getType().equalsIgnoreCase("image"))) return missingPhoto(uid);
+                && !type.getType().equalsIgnoreCase("image"))) return SourcedPhoto.failed(uid, "invalid");
         return new SourcedPhoto(uid, mime, content);
     }
 
     private static SourcedPhoto missingPhoto(String uid) {
-        return new SourcedPhoto(uid, MediaType.APPLICATION_OCTET_STREAM_VALUE, new byte[0]);
+        return SourcedPhoto.failed(uid, "unavailable");
     }
 
     private static LocalDateTime reportedAt(String value) {

@@ -147,6 +147,37 @@ class FacnoReportSourceTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "heif.test", matches = "true")
+    void importsHeicAndRecoversHeifEvenWhenTheTypeIsWrong() throws Exception {
+        var heic = getClass().getResourceAsStream("/photos/grid.heic").readAllBytes();
+        var heif = heic.clone();
+        System.arraycopy("mif1".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, heif, 8, 4);
+        server.expect(requestTo(containsString("/GetProblems"))).andRespond(withSuccess(PAGE, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://facno.test/GetImage/image-001"))
+                .andRespond(withSuccess(heic, MediaType.IMAGE_JPEG));
+        server.expect(requestTo("https://facno.test/GetProblem/r1"))
+                .andRespond(withSuccess("{\"uid\":\"r1\",\"invoiceProblemImages\":[\"p1\",\"p2\"]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://facno.test/GetImage/p1"))
+                .andRespond(withSuccess("data:image/heif;base64," + java.util.Base64.getEncoder().encodeToString(heif), MediaType.TEXT_PLAIN));
+        server.expect(requestTo("https://facno.test/GetImage/p2"))
+                .andRespond(withSuccess(java.util.Arrays.copyOf(heic, 40), MediaType.APPLICATION_OCTET_STREAM));
+        var imported = source.read(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 11, 1), 1, 10)
+                .reports().getFirst().photos().getFirst();
+        var recovered = source.fetchPhotos("r1");
+        for (var photo : java.util.List.of(imported, recovered.getFirst())) {
+            assertThat(photo.contentType()).isEqualTo("image/jpeg");
+            var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(photo.content()));
+            assertThat(image.getWidth()).isEqualTo(256);
+            assertThat(image.getHeight()).isEqualTo(256);
+        }
+        assertThat(recovered.getLast().content()).isEmpty();
+        assertThat(recovered.getLast().failure()).isEqualTo("heif");
+        assertThat(imported.heifOriginal()).isEqualTo(heic);
+        assertThat(recovered.getFirst().heifOriginal()).isEqualTo(heif);
+        server.verify();
+    }
+
+    @Test
     void refusesDisguisedAndOversizedFilesWithoutLosingTheOtherPhotos() {
         server.expect(requestTo("https://facno.test/GetProblem/r1"))
                 .andRespond(withSuccess("{\"uid\":\"r1\",\"invoiceProblemImages\":[\"p1\",\"p2\",\"p3\"]}", MediaType.APPLICATION_JSON));
@@ -158,7 +189,9 @@ class FacnoReportSourceTest {
                 .andRespond(withSuccess("data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(PNG), MediaType.TEXT_PLAIN));
         var photos = source.fetchPhotos("r1");
         assertThat(photos.get(0).content()).isEmpty();
+        assertThat(photos.get(0).failure()).isEqualTo("invalid");
         assertThat(photos.get(1).content()).isEmpty();
+        assertThat(photos.get(1).failure()).isEqualTo("oversized");
         assertThat(photos.get(2).content()).containsExactly(PNG);
         server.verify();
     }

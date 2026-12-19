@@ -10,7 +10,10 @@ import cd.gouv.finances.signalements.report.source.SourcedReport;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.source.SourcedPhoto;
 import java.time.Clock;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -28,6 +31,7 @@ public class StoreReport {
     @Transactional
     public Outcome execute(SourcedReport incoming) {
         analysisJobs.lock();
+        var originals = new HashMap<UUID, byte[]>();
         var existing = reportRepository.findBySourceAndExternalId(ReportSource.NAME, incoming.externalId());
         if (existing.isEmpty()) {
             var report = new Report(
@@ -44,23 +48,30 @@ public class StoreReport {
                     incoming.reporterPhone(),
                     incoming.reporterUserId(),
                     clock.instant());
-            var photos = addPhotos(report, incoming.photos());
-            report.recordSourcePhotoCompleteness(complete(incoming.photos()));
+            var photos = addPhotos(report, incoming.photos(), originals);
+            report.recordSourcePhotoCompleteness(issue(incoming.photos()));
             reportRepository.save(report);
-            reportRepository.flush();
+            flush(originals);
             analysisJobs.enqueue(report.getId(), true);
             screen(report.getId());
             return new Outcome(true, photos);
         }
         var report = existing.get();
-        var photos = addPhotos(report, incoming.photos());
-        var completenessChanged = report.recordSourcePhotoCompleteness(complete(incoming.photos()));
+        var photos = addPhotos(report, incoming.photos(), originals);
+        var completenessChanged = report.recordSourcePhotoCompleteness(issue(incoming.photos()));
         if (photos > 0 || completenessChanged) {
-            reportRepository.flush();
-            if (photos > 0) analysisJobs.enqueue(report.getId(), true);
-            screen(report.getId());
+            flush(originals);
+            if (!List.of("validated", "rejected", "legacy").contains(report.getValidationState())) {
+                if (photos > 0) analysisJobs.enqueue(report.getId(), true);
+                screen(report.getId());
+            }
         }
         return new Outcome(false, photos);
+    }
+
+    private void flush(Map<UUID, byte[]> originals) {
+        reportRepository.flush();
+        originals.forEach(reportRepository::preserveOriginal);
     }
 
     private void screen(UUID reportId) {
@@ -75,42 +86,53 @@ public class StoreReport {
         var report = reportRepository.findById(id).orElseThrow(() -> new ReportRejected("report-absent", 404));
         if (!externalId.equals(report.getExternalId()) || !state.equals(report.getValidationState())
                 || !report.needsPhotoRecovery()) throw new ReportRejected("photo-retry-stale", 409);
-        var added = addPhotos(report, photos);
-        var complete = complete(photos);
-        report.recordSourcePhotoCompleteness(complete);
-        reportRepository.flush();
+        var originals = new HashMap<UUID, byte[]>();
+        var added = addPhotos(report, photos, originals);
+        var issue = issue(photos);
+        report.recordSourcePhotoCompleteness(issue);
+        flush(originals);
         // A closed decision and its payment must survive an attachment recovery.
         if (added > 0 && "doubt".equals(state)) {
             analysisJobs.enqueue(id, true);
             screen(id);
         }
-        return new Recovery(added, complete, photos.isEmpty());
+        return new Recovery(added, issue == null, photos.isEmpty(), issue);
     }
 
-    public record Recovery(int added, boolean complete, boolean emptySource) { }
+    public record Recovery(int added, boolean complete, boolean emptySource, String issue) { }
 
-    private static boolean complete(List<SourcedPhoto> photos) {
-        return !photos.isEmpty() && photos.stream()
-                .allMatch(photo -> photo.alreadyStored() || photo.content() != null && photo.content().length > 0);
+    private static String issue(List<SourcedPhoto> photos) {
+        if (photos.isEmpty()) return "empty";
+        for (var photo : photos) {
+            if (!photo.alreadyStored() && (photo.content() == null || photo.content().length == 0)) {
+                return photo.failure() == null ? "unavailable" : photo.failure();
+            }
+        }
+        return null;
     }
 
-    private static int addPhotos(Report report, List<SourcedPhoto> photos) {
+    private static int addPhotos(Report report, List<SourcedPhoto> photos, Map<UUID, byte[]> originals) {
         var added = 0;
         for (var photo : photos) {
             if (photo.alreadyStored() || photo.content() == null || photo.content().length == 0) {
                 continue;
             }
-            if (report.addPhoto(stamp(new ReportPhoto(
-                    UUID.randomUUID(), report, photo.externalId(), photo.contentType(), photo.content())))) {
-                added++;
+            var stored = report.getPhotos().stream()
+                    .filter(item -> item.getExternalId().equals(photo.externalId())).findFirst().orElse(null);
+            if (stored != null) {
+                if (!stored.needsConversion() || !Arrays.equals(stored.getContent(), photo.heifOriginal())) continue;
+                stored.useJpeg(photo.content());
+            } else {
+                stored = new ReportPhoto(UUID.randomUUID(), report, photo.externalId(), photo.contentType(), photo.content());
+                report.addPhoto(stored);
             }
+            // Duplicate checks must stay stable across different decoder versions.
+            var original = photo.heifOriginal();
+            if (original != null) originals.put(stored.getId(), original);
+            stored.stamp(Sha256.hex(original != null ? original : stored.getContent()));
+            added++;
         }
         return added;
-    }
-
-    private static ReportPhoto stamp(ReportPhoto photo) {
-        photo.stamp(Sha256.hex(photo.getContent()));
-        return photo;
     }
 
     public record Outcome(boolean created, int createdPhotos) {
