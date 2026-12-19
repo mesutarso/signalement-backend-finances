@@ -10,9 +10,14 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 public interface ReportRepository extends JpaRepository<Report, UUID>, JpaSpecificationExecutor<Report> {
+
+    @Modifying
+    @Query(value = "insert into app.report_photo_original(photo_id, content) values (:photoId, :content)", nativeQuery = true)
+    void preserveOriginal(UUID photoId, byte[] content);
 
     @EntityGraph(attributePaths = "photos")
     Optional<Report> findBySourceAndExternalId(String source, String externalId);

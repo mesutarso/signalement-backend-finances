@@ -1,5 +1,6 @@
 package cd.gouv.finances.signalements.report.entity;
 
+import cd.gouv.finances.signalements.report.source.HeifDecoder;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -47,5 +48,14 @@ public class ReportPhoto {
 
     public void stamp(String fingerprint) {
         this.fingerprint = fingerprint;
+    }
+
+    public boolean needsConversion() {
+        return HeifDecoder.matches(content);
+    }
+
+    public void useJpeg(byte[] jpeg) {
+        this.contentType = "image/jpeg";
+        this.content = jpeg.clone();
     }
 }

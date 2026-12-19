@@ -63,6 +63,9 @@ public class Report {
     @Column(name = "source_photos_complete")
     private Boolean sourcePhotosComplete;
 
+    @Column(name = "photo_recovery_issue", length = 24)
+    private String photoRecoveryIssue;
+
     @Column(nullable = false, length = 32)
     private String state = "pending";
 
@@ -123,7 +126,8 @@ public class Report {
     }
 
     public boolean needsPhotoRecovery() {
-        return "facno".equals(source) && (photos.isEmpty() || Boolean.FALSE.equals(sourcePhotosComplete));
+        return "facno".equals(source) && (photos.isEmpty() || Boolean.FALSE.equals(sourcePhotosComplete)
+                || photos.stream().anyMatch(ReportPhoto::needsConversion));
     }
 
     public boolean addPhoto(ReportPhoto photo) {
@@ -134,7 +138,9 @@ public class Report {
         return true;
     }
 
-    public boolean recordSourcePhotoCompleteness(boolean complete) {
+    public boolean recordSourcePhotoCompleteness(String issue) {
+        photoRecoveryIssue = issue;
+        boolean complete = issue == null;
         if (Boolean.valueOf(complete).equals(sourcePhotosComplete)) return false;
         sourcePhotosComplete = complete;
         return true;

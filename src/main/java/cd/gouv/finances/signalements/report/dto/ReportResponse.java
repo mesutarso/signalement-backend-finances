@@ -29,6 +29,7 @@ public record ReportResponse(
         @Schema(description = "Present when the caller may see the reporter.")
         String reporterUserId,
         boolean needsPhotoRecovery,
+        String photoRecoveryIssue,
         List<PhotoResponse> photos,
         List<PhotoRequestResponse> photoRequests,
         List<DuplicateAlertResponse> duplicates,

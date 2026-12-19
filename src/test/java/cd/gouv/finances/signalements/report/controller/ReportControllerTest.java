@@ -162,7 +162,7 @@ class ReportControllerTest {
         var supervisor = org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(principal);
         mockMvc.perform(post(path).with(supervisor)).andExpect(status().isForbidden());
         org.mockito.Mockito.when(recovery.execute(id, true)).thenReturn(
-                new cd.gouv.finances.signalements.report.command.StoreReport.Recovery(1, true, false));
+                new cd.gouv.finances.signalements.report.command.StoreReport.Recovery(1, true, false, null));
         mockMvc.perform(post(path).with(supervisor).with(csrf())).andExpect(status().isOk());
         org.mockito.Mockito.verify(recovery).execute(id, true);
     }

@@ -64,10 +64,11 @@ public final class ReportMapper {
                 includeReporter ? report.getReporterPhone() : null,
                 includeReporter ? report.getReporterUserId() : null,
                 report.needsPhotoRecovery(),
+                report.getPhotoRecoveryIssue(),
                 report.getPhotos().stream()
                         .map(photo -> new PhotoResponse(
                                 photo.getId(),
-                                photo.getContentType(),
+                                photo.needsConversion() ? "image/jpeg" : photo.getContentType(),
                                 readings.get(photo.getId())))
                         .toList(),
                 photoRequests,
