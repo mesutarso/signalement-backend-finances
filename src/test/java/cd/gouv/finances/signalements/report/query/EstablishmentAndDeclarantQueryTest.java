@@ -11,6 +11,7 @@ import cd.gouv.finances.signalements.report.export.ReadOperationalReports.Filter
 import cd.gouv.finances.signalements.report.export.TaxpayerReportPdf;
 import cd.gouv.finances.signalements.report.export.WriteTaxpayerReport;
 import cd.gouv.finances.signalements.report.rule.ActiveRule;
+import cd.gouv.finances.signalements.report.indicator.ReadIndicatorsQuery;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
@@ -28,9 +29,67 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 @EnabledIfEnvironmentVariable(named = "VALIDATION_JDBC_URL", matches = ".+")
 class EstablishmentAndDeclarantQueryTest {
+
+    @Test
+    void dashboardCountsAllStatesAndLimitsRecentRowsWithoutExposingReporterDetails() throws Exception {
+        var jdbc = database();
+        var query = new ReadAdministrationReports(jdbc);
+        assertThat(query.dashboard().reports()).isEmpty();
+        for (int i = 0; i < 8; i++) report(jdbc, "OLD-" + i, "private", "queued");
+        report(jdbc, "REJECTED", "private", "rejected");
+        report(jdbc, "DOUBT", "private", "doubt");
+        var historical = report(jdbc, "OLD-VALIDATED", "private", "legacy");
+        var latest = report(jdbc, "LATEST", "private", "validated");
+        jdbc.update("update app.report set reported_at = now() + interval '1 day' where id = ?", latest);
+        jdbc.update("insert into app.report_assessment (report_id, seller_name) values (?, '  Entreprise  ')", latest);
+        jdbc.update("""
+                insert into app.qualification (id, report_id, decision, finding, proof, justification, actor_id, recorded_at)
+                values (?, ?, 'confirm', 'non-normalized', 'photo', 'Test', ?, now())
+                """, UUID.randomUUID(), historical, UUID.randomUUID());
+        var data = query.dashboard();
+        assertThat(data.total()).isEqualTo(12);
+        assertThat(data.validated()).isEqualTo(2);
+        assertThat(data.rejected()).isEqualTo(1);
+        assertThat(data.doubt()).isEqualTo(1);
+        assertThat(data.reports()).hasSize(7);
+        assertThat(data.reports().getFirst().sellerName()).isEqualTo("Entreprise");
+        assertThat(data.reports().getFirst().id()).isEqualTo(latest);
+    }
+
+    @Test
+    void activityUsesLatestDecisionAndKinshasaMidnightEvenForOlderReports() throws Exception {
+        var jdbc = database();
+        var clock = Clock.fixed(Instant.parse("2026-12-22T02:00:00Z"), ZoneOffset.UTC);
+        var query = new ReadIndicatorsQuery(jdbc, clock);
+        var first = report(jdbc, "FIRST", "private", "legacy");
+        var second = report(jdbc, "SECOND", "private", "legacy");
+        jdbc.update("update app.report set reported_on = date '2026-11-01'");
+        jdbc.update("""
+                insert into app.qualification (id, report_id, decision, finding, proof, justification, actor_id, recorded_at)
+                values (?, ?, 'confirm', 'non-normalized', 'photo', 'Test', ?, '2026-12-20 23:00:00+00'),
+                       (?, ?, 'confirm', 'non-normalized', 'photo', 'Test', ?, '2026-12-20 22:59:59+00')
+                """, UUID.randomUUID(), first, UUID.randomUUID(), UUID.randomUUID(), second, UUID.randomUUID());
+        var current = query.activity();
+        assertThat(current.week().received()).isZero();
+        assertThat(current.week().treated()).isOne();
+        assertThat(current.month().findings()).isEqualTo(2);
+        assertThat(query.execute(null, null, "fake-invoice").figures().findings()).isZero();
+        jdbc.update("""
+                insert into app.qualification (id, report_id, decision, justification, actor_id, recorded_at)
+                values (?, ?, 'reject', 'Correction', ?, '2026-12-21 11:00:00+00')
+                """, UUID.randomUUID(), first, UUID.randomUUID());
+        var day = LocalDate.of(2026, 12, 21);
+        var results = query.execute(day, day, null);
+        assertThat(results.figures().treated()).isOne();
+        assertThat(results.figures().findings()).isZero();
+        assertThat(results.month().findings()).isOne();
+        assertThat(query.activity().week().findings()).isZero();
+        assertThat(new ReadAdministrationReports(jdbc).dashboard().validated()).isOne();
+    }
 
     @Test
     void operationalReportUsesTheSameFiltersForPreviewAndCompleteCsv() throws Exception {
@@ -63,7 +122,9 @@ class EstablishmentAndDeclarantQueryTest {
         assertThat(reports.preview(new Filters(from, to, "Service fiscal A", null, null, "duplicate"), 0).items())
                 .singleElement().satisfies(item -> assertThat(item.id()).isEqualTo(duplicate));
 
-        var csv = new String(reports.csv(selection), StandardCharsets.UTF_8);
+        var output = new ByteArrayOutputStream();
+        reports.csv(selection, output);
+        var csv = output.toString(StandardCharsets.UTF_8);
         assertThat(csv).startsWith("\uFEFF\"Reçu le\";\"Entreprise\";")
                 .contains("\"Société \"\"A\"\"; SARL\"", "\"'=facture-test\"", "TVA collectée sans facture normalisée")
                 .doesNotContain("PRIVE-", "prive-declarant", "Autre service", "Hors période", "Doublon");
@@ -121,7 +182,8 @@ class EstablishmentAndDeclarantQueryTest {
 
         var output = new ByteArrayOutputStream();
         var clock = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
-        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf());
+        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf(),
+                new DataSourceTransactionManager(jdbc.getDataSource()));
         var download = writer.write(" cd-01 ", null, output);
         assertThat(download.filename()).isEqualTo("dossier-contribuable-CD-01-2026-11-10.pdf");
         assertThat(download.recipient()).isEqualTo("Service fiscal A");
@@ -167,7 +229,8 @@ class EstablishmentAndDeclarantQueryTest {
 
         var output = new ByteArrayOutputStream();
         var clock = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
-        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf());
+        var writer = new WriteTaxpayerReport(new NamedParameterJdbcTemplate(jdbc), clock, new TaxpayerReportPdf(),
+                new DataSourceTransactionManager(jdbc.getDataSource()));
         var download = writer.write(null, "  établissement pilote  ", output);
 
         assertThat(download.nif()).isNull();

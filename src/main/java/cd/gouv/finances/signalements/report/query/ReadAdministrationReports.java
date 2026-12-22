@@ -31,11 +31,12 @@ public class ReadAdministrationReports {
                     case
                         when r.validation_state = 'validated' or latest.decision = 'confirm' then 'validated'
                         when (r.validation_state = 'rejected' or latest.decision = 'reject')
-                            and (r.screening_reason = 'duplicate' or exists (
-                                select 1 from app.duplicate_alert duplicate
-                                where duplicate.status = 'confirmed'
-                                    and (duplicate.report_id = r.id or duplicate.other_report_id = r.id)
-                                    and duplicate.priority_report_id <> r.id
+                            and (r.screening_reason = 'duplicate' or r.id in (
+                                select report_id from app.duplicate_alert
+                                where status = 'confirmed' and report_id <> priority_report_id
+                                union all
+                                select other_report_id from app.duplicate_alert
+                                where status = 'confirmed' and other_report_id <> priority_report_id
                             )) then 'duplicate'
                         when r.validation_state = 'rejected' or latest.decision = 'reject' then 'rejected'
                         else 'pending'
@@ -78,6 +79,35 @@ public class ReadAdministrationReports {
     public record Analysis(boolean enabled, long queued, long running, long completed, long failed) { }
     public record Treatment(UUID id, UUID reportId, String reference, String agent, Instant startedAt,
                             Instant endedAt, String outcome, String releasedBy) { }
+    public record RecentReport(UUID id, String identifier, LocalDateTime reportedAt, String title,
+                               String state, String validationState, String sellerName) { }
+    public record Dashboard(long total, long doubt, long validated, long rejected, List<RecentReport> reports) { }
+
+    @PreAuthorize("hasAuthority('report.read') and !hasRole('AGENT')")
+    public Dashboard dashboard() {
+        var reports = jdbc.query("""
+                select report.id, report.external_id, report.reported_at, report.title,
+                       report.state, report.validation_state,
+                       coalesce(nullif(btrim(a.seller_name), ''), ocr.seller_name) as seller_name
+                from (select id, external_id, reported_at, reference_code, title, state, validation_state
+                      from app.report order by reported_at desc, reference_code, id limit 7) report
+                left join app.report_assessment a on a.report_id = report.id
+                """ + ReadReportsQuery.OCR_SELLER + """
+                order by report.reported_at desc, report.reference_code, report.id
+                """, (row, n) -> new RecentReport(row.getObject(1, UUID.class), row.getString(2),
+                row.getObject(3, LocalDateTime.class), row.getString(4), row.getString(5), row.getString(6), row.getString(7)));
+        return jdbc.queryForObject("""
+                select count(*), count(*) filter (where validation_state = 'doubt'),
+                    count(*) filter (where validation_state = 'validated' or (
+                        validation_state = 'legacy' and (
+                            select q.decision from app.qualification q where q.report_id = r.id
+                            order by q.recorded_at desc, q.id desc limit 1
+                        ) = 'confirm')),
+                    count(*) filter (where validation_state = 'rejected')
+                from app.report r
+                """, (row, n) -> new Dashboard(row.getLong(1), row.getLong(2), row.getLong(3), row.getLong(4), reports));
+    }
+
     public record UpdateRevision(String revision) { }
 
     @PreAuthorize("hasAuthority('report.read') and hasAuthority('report.review')")
@@ -201,7 +231,7 @@ public class ReadAdministrationReports {
                     """;
             parameters = new Object[] {search, search};
         }
-        return page(companies(includeRegistryOnly), relation, order, page, ReadAdministrationReports::company, parameters);
+        return page(companies(includeRegistryOnly, "true"), relation, order, page, ReadAdministrationReports::company, parameters);
     }
 
     @PreAuthorize("hasAuthority('dossier.read')")
@@ -213,10 +243,11 @@ public class ReadAdministrationReports {
             throw new ReportRejected("validation", 400);
         }
         var companyScope = byTaxId ? "tax_id = upper(?)" : "tax_id is null and lower(name) = lower(?)";
-        var companies = jdbc.query(companies(true) + "select * from companies where " + companyScope
-                + " order by registry_verified desc nulls last, name limit 1", ReadAdministrationReports::company, key);
-        if (companies.isEmpty()) throw new ReportRejected("company-absent", 404);
         var reportScope = byTaxId ? "tax_id = upper(?)" : "tax_id is null and lower(seller_name) = lower(?)";
+        // Limit aggregation to this seller while retaining registry-only companies in the full join.
+        var companies = jdbc.query(companies(true, reportScope) + "select * from companies where " + companyScope
+                + " order by registry_verified desc nulls last, name limit 1", ReadAdministrationReports::company, key, key);
+        if (companies.isEmpty()) throw new ReportRejected("company-absent", 404);
         var reports = page(SELLERS, "(select * from sellers where " + reportScope + ") as matching",
                 "reported_at desc nulls last, id", page, (row, index) -> new CompanyReport(
                         row.getObject("id", UUID.class), row.getString("title"),
@@ -224,7 +255,7 @@ public class ReadAdministrationReports {
         return new CompanyDetails(companies.getFirst(), reports);
     }
 
-    private static String companies(boolean includeRegistryOnly) {
+    private static String companies(boolean includeRegistryOnly, String sellerFilter) {
         var registryJoin = includeRegistryOnly ? "full join" : "left join";
         return SELLERS + """
                 , grouped as (
@@ -237,7 +268,7 @@ public class ReadAdministrationReports {
                         count(*) filter (where outcome = 'pending') as pending,
                         count(*) filter (where outcome = 'duplicate') as duplicates
                     from sellers
-                    where tax_id is not null or seller_name is not null
+                    where (tax_id is not null or seller_name is not null) and (%s)
                     group by tax_id, case when tax_id is null then lower(seller_name) end
                 ), companies as (
                     select coalesce(c.tax_id, upper(btrim(t.tax_id))) as tax_id,
@@ -247,7 +278,7 @@ public class ReadAdministrationReports {
                         coalesce(c.duplicates, 0) as duplicates, t.verified as registry_verified
                     from grouped c %s app.taxpayer t on lower(c.tax_id) = lower(btrim(t.tax_id))
                 )
-                """.formatted(registryJoin);
+                """.formatted(sellerFilter, registryJoin);
     }
 
     private static Company company(ResultSet r, int rowNumber) throws SQLException {

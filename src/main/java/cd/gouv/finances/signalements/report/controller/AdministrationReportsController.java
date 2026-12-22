@@ -28,6 +28,11 @@ public class AdministrationReportsController {
 
     public record RetryResult(int queued) { }
 
+    @GetMapping("/api/reports/dashboard")
+    public ReadAdministrationReports.Dashboard dashboard() {
+        return query.dashboard();
+    }
+
     @GetMapping("/api/report-updates")
     public UpdateRevision revision() {
         return query.revision();

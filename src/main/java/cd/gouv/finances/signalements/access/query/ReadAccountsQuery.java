@@ -22,6 +22,13 @@ public class ReadAccountsQuery {
 
     @PreAuthorize("hasAuthority('user.read')")
     @Transactional(readOnly = true)
+    public long count() {
+        Specification<UserAccount> active = (root, query, cb) -> cb.isNull(root.get("deletedAt"));
+        return userAccountRepository.count(active);
+    }
+
+    @PreAuthorize("hasAuthority('user.read')")
+    @Transactional(readOnly = true)
     public AccountPageResponse execute(int page, int size) {
         return execute(page, size, "", null, null);
     }

@@ -42,6 +42,11 @@ public class AccountController {
     private final cd.gouv.finances.signalements.access.command.ManageAccountsCommand manageAccounts;
     private final cd.gouv.finances.signalements.audit.command.RecordAudit audit;
 
+    @GetMapping("/api/accounts/count")
+    public long count() {
+        return readAccountsQuery.count();
+    }
+
     @GetMapping("/api/accounts")
     @Operation(summary = "Lists accounts")
     public AccountPageResponse list(

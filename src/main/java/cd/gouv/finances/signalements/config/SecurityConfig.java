@@ -91,7 +91,7 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.GET, "/api/auth").authenticated();
                     requests.requestMatchers(HttpMethod.DELETE, "/api/auth").authenticated();
                     requests.requestMatchers(HttpMethod.PUT, "/api/accounts/*/password").authenticated();
-                    requests.requestMatchers(HttpMethod.GET, "/api/accounts").hasAuthority("user.read");
+                    requests.requestMatchers(HttpMethod.GET, "/api/accounts", "/api/accounts/count").hasAuthority("user.read");
                     requests.requestMatchers(HttpMethod.POST, "/api/accounts").hasAuthority("user.create");
                     requests.requestMatchers(HttpMethod.PATCH, "/api/accounts/*").hasAuthority("user.update");
                     requests.requestMatchers(HttpMethod.DELETE, "/api/accounts/*").hasAuthority("user.delete");
@@ -131,7 +131,7 @@ public class SecurityConfig {
                     requests.requestMatchers(HttpMethod.GET, "/api/corrections").hasAuthority("correction.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/abuse-indices", "/api/reward-suspensions").hasAuthority("abuse.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/supervision").hasAuthority("supervision.read");
-                    requests.requestMatchers(HttpMethod.GET, "/api/indicators", "/api/campaign-reports").hasAuthority("indicator.read");
+                    requests.requestMatchers(HttpMethod.GET, "/api/indicators", "/api/indicators/activity", "/api/campaign-reports").hasAuthority("indicator.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/campaign-budget", "/api/reward-settings").hasAuthority("setting.read");
                     requests.requestMatchers(HttpMethod.GET, "/api/audit").hasAuthority("audit.read");
                     requests.requestMatchers(HttpMethod.POST, "/api/report-imports", "/api/report-imports/*/retry").hasAuthority("import.run");

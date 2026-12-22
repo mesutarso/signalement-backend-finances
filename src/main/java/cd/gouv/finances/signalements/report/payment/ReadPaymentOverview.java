@@ -23,7 +23,9 @@ public class ReadPaymentOverview {
     private static final Set<String> REGIMES = Set.of("standard", "exception");
     private static final Set<String> STATES = Set.of("paid", "outstanding", "ready", "pending", "uncertain", "blocked");
     private static final String SOURCE = """
-            with obligations as (
+            with finance as materialized (
+            """ + RewardPaymentAmounts.PER_REWARD + """
+            ), obligations as (
                 select p.id, p.report_id, r.reference_code, p.amount, finance.paid, finance.outstanding,
                     case when s.exceptional or exists (select 1 from app.qualification q
                         where q.report_id = r.id and q.finding = 'exceptional-validation')
@@ -50,9 +52,13 @@ public class ReadPaymentOverview {
                             and (select ps.action from app.prime_suspension ps where ps.declarant_id = p.declarant_id
                                  order by ps.recorded_at desc, ps.id desc limit 1) is distinct from 'suspended'
                             and a.unique_invoice is distinct from 'duplicate'
-                            and not exists (select 1 from app.duplicate_alert d
-                                where (d.report_id = r.id or d.other_report_id = r.id)
-                                    and (d.status = 'open' or (d.status = 'confirmed' and d.priority_report_id <> r.id)))
+                            and r.id not in (
+                                select report_id from app.duplicate_alert
+                                where status = 'open' or (status = 'confirmed' and report_id <> priority_report_id)
+                                union all
+                                select other_report_id from app.duplicate_alert
+                                where status = 'open' or (status = 'confirmed' and other_report_id <> priority_report_id)
+                            )
                             then 'ready'
                         else 'blocked'
                     end as state
@@ -62,20 +68,19 @@ public class ReadPaymentOverview {
                 left join app.payout_number n on n.declarant_id = p.declarant_id
                 left join app.payment_statement_line l on l.prime_id = p.id and not l.released
                 left join app.payment_statement s on s.id = l.statement_id
-                join (
-            """ + RewardPaymentAmounts.PER_REWARD + """
-                ) finance on finance.reward_id = p.id
-                left join lateral (
-                    select pt.state from app.payment_line_transfer pt
+                join finance on finance.reward_id = p.id
+                left join (
+                    select distinct on (pl.prime_id) pl.prime_id, pt.state
+                    from app.payment_line_transfer pt
                     join app.payment_statement_line pl on pl.id = pt.line_id
-                    where pl.prime_id = p.id and pt.environment = 'production'
+                    where pt.environment = 'production'
                         and (not pl.released or pt.state in ('queued', 'submitting', 'pending', 'unknown'))
-                    order by case when pt.state in ('queued', 'submitting', 'pending', 'unknown') then 0 else 1 end,
-                        pt.started_at desc, pt.id desc limit 1
-                ) t on true
+                    order by pl.prime_id, case when pt.state in ('queued', 'submitting', 'pending', 'unknown') then 0 else 1 end,
+                        pt.started_at desc, pt.id desc
+                ) t on t.prime_id = p.id
                 where (r.reported_at >= ?::date or ?::date is null)
                   and (r.reported_at < (?::date + 1) or ?::date is null)
-            ), amounts as (
+            ), amounts as materialized (
                 select * from obligations where (? = '' or regime = ?)
             )
             """;

@@ -3,6 +3,11 @@ package cd.gouv.finances.signalements.report.export;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.letter.LetterAnnexDocument;
 import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -13,7 +18,6 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
-import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -85,19 +89,36 @@ public class ReadOperationalReports {
         return new ReadAdministrationReports.Page<>(rows, page, PAGE_SIZE, total);
     }
 
-    public byte[] csv(Filters filters) {
+    public void csv(Filters filters, OutputStream output) throws IOException {
         var selection = select(filters);
         var csv = new StringBuilder("\uFEFF");
         CsvRows.append(csv, ';', "Reçu le", "Entreprise", "NIF", "Service opérationnel", "Statut", "Type de signalement",
                 "Numéro de facture", "Date de facture", "Montant TTC", "Devise");
-        jdbc.query(selection.sql() + "select * from selected" + ORDER, selection.params(), (RowCallbackHandler) row -> {
-            var report = row(row, 0);
-            CsvRows.append(csv, ';', report.receivedAt().toString().replace('T', ' '), report.company(), report.taxId(),
-                    report.service(), STATUSES.get(report.status()), LetterAnnexDocument.findingLabel(report.finding()),
-                    report.invoiceNumber(), report.invoiceDate() == null ? null : report.invoiceDate().toString(),
-                    report.amount(), report.currency());
-        });
-        return csv.toString().getBytes(StandardCharsets.UTF_8);
+        var writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
+        writer.append(csv);
+        try {
+            jdbc.execute(selection.sql() + "select * from selected" + ORDER, selection.params(), statement -> {
+                statement.setFetchSize(256);
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        var report = row(rows, 0);
+                        csv.setLength(0);
+                        CsvRows.append(csv, ';', report.receivedAt().toString().replace('T', ' '), report.company(),
+                                report.taxId(), report.service(), STATUSES.get(report.status()),
+                                LetterAnnexDocument.findingLabel(report.finding()), report.invoiceNumber(),
+                                report.invoiceDate() == null ? null : report.invoiceDate().toString(),
+                                report.amount(), report.currency());
+                        writer.append(csv);
+                    }
+                } catch (IOException failure) {
+                    throw new UncheckedIOException(failure);
+                }
+                return null;
+            });
+            writer.flush();
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
+        }
     }
 
     private static Selection select(Filters filters) {

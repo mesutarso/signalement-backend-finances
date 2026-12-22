@@ -34,6 +34,36 @@ public class ReadReportsQuery {
     private static final Set<String> STATES = Set.of("pending", "assigned");
     private static final Set<String> PRIORITIES = Set.of("low", "normal", "high", "urgent");
 
+    static final String OCR_SELLER = """
+            left join lateral (
+                select fields.seller_name, fields.seller_tax_id
+                from app.report_photo photo
+                join lateral (
+                    select d.id, d.quality
+                    from app.document_reading d
+                    where d.document_reference = photo.id::text and d.status = 'READ'
+                    order by d.created_at desc, d.id desc
+                    limit 1
+                ) reading on reading.quality is distinct from 'UNREADABLE'
+                cross join lateral (
+                    select max(nullif(btrim(f.value), '')) filter (where f.name = 'sellerName') as seller_name,
+                           max(nullif(btrim(f.value), '')) filter (where f.name = 'sellerTaxId') as seller_tax_id
+                    from app.extracted_field f
+                    where f.reading_id = reading.id and f.present and f.name in ('sellerName', 'sellerTaxId')
+                ) fields
+                where photo.report_id = report.id
+                  and a.job_state is distinct from 'done'
+                  and (a.photo_id is null or a.photo_id = photo.id)
+                  and ((nullif(btrim(a.seller_name), '') is null and fields.seller_name is not null)
+                    or (nullif(btrim(a.seller_tax_id), '') is null and fields.seller_tax_id is not null))
+                order by (photo.replacement_request_id is not null) desc,
+                         case reading.quality when 'READABLE' then 0 when 'PARTIAL' then 1 else 2 end,
+                         (fields.seller_name is not null and fields.seller_tax_id is not null) desc,
+                         photo.external_id, photo.id
+                limit 1
+            ) ocr on true
+            """;
+
     private final ReportRepository reportRepository;
     private final AssigneeDirectory assigneeDirectory;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
@@ -96,37 +126,11 @@ public class ReadReportsQuery {
                         order by q.recorded_at desc, q.id desc
                         limit 1
                     ) latest on true
-                    left join lateral (
-                        select fields.seller_name, fields.seller_tax_id
-                        from app.report_photo photo
-                        join lateral (
-                            select d.id, d.quality
-                            from app.document_reading d
-                            where d.document_reference = photo.id::text and d.status = 'READ'
-                            order by d.created_at desc, d.id desc
-                            limit 1
-                        ) reading on reading.quality is distinct from 'UNREADABLE'
-                        cross join lateral (
-                            select max(nullif(btrim(f.value), '')) filter (where f.name = 'sellerName') as seller_name,
-                                   max(nullif(btrim(f.value), '')) filter (where f.name = 'sellerTaxId') as seller_tax_id
-                            from app.extracted_field f
-                            where f.reading_id = reading.id and f.present and f.name in ('sellerName', 'sellerTaxId')
-                        ) fields
-                        where photo.report_id = report.id
-                          and a.job_state is distinct from 'done'
-                          and (a.photo_id is null or a.photo_id = photo.id)
-                          and ((nullif(btrim(a.seller_name), '') is null and fields.seller_name is not null)
-                            or (nullif(btrim(a.seller_tax_id), '') is null and fields.seller_tax_id is not null))
-                        order by (photo.replacement_request_id is not null) desc,
-                                 case reading.quality when 'READABLE' then 0 when 'PARTIAL' then 1 else 2 end,
-                                 (fields.seller_name is not null and fields.seller_tax_id is not null) desc,
-                                 photo.external_id, photo.id
-                        limit 1
-                    ) ocr on true
+                    %s
                     where report.id in (%s)
                       and (a.report_id is not null or latest.decision is not null
                         or ocr.seller_name is not null or ocr.seller_tax_id is not null)
-                    """.formatted(marks),(org.springframework.jdbc.core.RowCallbackHandler) r -> {
+                    """.formatted(OCR_SELLER, marks),(org.springframework.jdbc.core.RowCallbackHandler) r -> {
                 var extracted=mapper.readTree(r.getString("extracted"));
                 work.put(r.getObject("report_id",UUID.class),new ReportWorkResponse(
                         r.getString("seller_name"),r.getString("seller_tax_id"),r.getString("document_number"),r.getObject("document_date",java.time.LocalDate.class),

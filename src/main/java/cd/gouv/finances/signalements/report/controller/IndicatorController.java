@@ -22,6 +22,11 @@ public class IndicatorController {
         this.readIndicatorsQuery = readIndicatorsQuery;
     }
 
+    @GetMapping("/api/indicators/activity")
+    public ReadIndicatorsQuery.DashboardActivity activity() {
+        return readIndicatorsQuery.activity();
+    }
+
     @GetMapping("/api/indicators")
     @Operation(summary = "Returns campaign figures, the current week and the current month")
     public IndicatorResponse indicators(
