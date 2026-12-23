@@ -5,7 +5,7 @@ COPY pom.xml ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests package
 
-FROM python:3.12-slim AS decoder
+FROM python:3.13-slim AS decoder
 COPY src/main/python/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --target=/opt/heif --only-binary=:all: -r /tmp/requirements.txt
 
