@@ -31,6 +31,18 @@ Les appels FACNO (liste, détail et images) utilisent Resilience4j CircuitBreake
 
 La [validation des factures et les récompenses configurables](VALIDATION.md) décrit le circuit actuel, la vérification fiscale manuelle en attendant DGI-REP et la reprise des anciennes décisions.
 
+### Activité de la file commune
+
+Dans **Signalements → Mon activité**, chaque utilisateur habilité à traiter les dossiers (`report.review`) consulte ses propres chiffres et son historique via `GET /api/review-queue/me/activity` et `GET /api/review-queue/me/history`. Le serveur détermine l’agent à partir de la session.
+
+Les administrateurs et superviseurs (`report.monitor`) disposent de la vue **Activité des agents** via `GET /api/review-queue/activity` et `GET /api/review-queue/history`. La synthèse inclut les agents activés sans traitement et les autres comptes ayant travaillé sur la période. Pour chaque agent, elle indique le nombre de dossiers en cours et le dernier ouvert. L’historique global accepte un filtre `agentId` (UUID).
+
+Les quatre routes acceptent `period=TODAY|WEEK|MONTH|ALL`. La page affiche la journée par défaut, l’API conserve `ALL` en l’absence de paramètre. Les périodes commencent à minuit à Kinshasa, le lundi pour la semaine. L’historique accepte `page` à partir de zéro et `activeOnly=true` pour isoler les réservations encore valides.
+
+Depuis l’ouverture de la file commune, chaque validation ou rejet compte à sa date de fin, y compris après renvoi. Seuls ces traitements entrent dans le calcul du temps moyen. Les libérations, expirations et nouvelles analyses restent séparées. Un dossier en cours correspond à une réservation valide, sans présumer de la présence de l’agent devant son écran.
+
+### Contrôle et récompenses
+
 Le contrôle des bénéficiaires, les courriers par service, le budget et les archives de rapports sont décrits dans [la recette du 10 novembre 2026](RECETTE_2026-11-10.md). Elle fournit les commandes reproductibles et les limites de validation externe. Les nouvelles API SITAX, les notifications et la gateway ne sont pas activées par ces corrections.
 
 Dans Récompenses, les factures validées sont payables directement à partir de l’identifiant du déclarant et du numéro enregistrés dans les dossiers. Le plafond cumule les montants réservés et payés du déclarant et, le cas échéant, des autres comptes déjà rattachés au même bénéficiaire. Le rattachement manuel reste requis pour les lots du régime exceptionnel et l’ancien circuit d’approbation des primes.

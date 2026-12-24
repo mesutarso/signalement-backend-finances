@@ -261,7 +261,15 @@ class ScreeningMigrationTest {
         assertThatThrownBy(() -> queue.release(session.id(), other)).hasMessage("queue-expired");
         assertThatThrownBy(() -> queue.renew(session.id(), other.getAccountId())).hasMessage("queue-expired");
         queue.renew(session.id(), owner);
-        assertThat(updates.history(0).items().getFirst().outcome()).isEqualTo("active");
+        assertThat(updates.history(0, ReviewPeriod.ALL, null, false).items().getFirst().outcome()).isEqualTo("active");
+        assertThat(updates.myHistory(0, ReviewPeriod.TODAY, owner, true).items())
+                .extracting(ReadAdministrationReports.Treatment::id).containsExactly(session.id());
+        assertThat(updates.myHistory(0, ReviewPeriod.TODAY, other.getAccountId(), true).total()).isZero();
+        var current = queue.activity(ReviewPeriod.TODAY, null).getFirst();
+        assertThat(current.agentId()).isEqualTo(owner);
+        assertThat(current.latestActive().reportId()).isEqualTo(report);
+        assertThat(current.latestActive().reference()).isEqualTo("SHARED");
+        assertThat(queue.activity(ReviewPeriod.TODAY, owner)).containsExactly(current);
         assertThatThrownBy(() -> ReviewQueue.requireOtherAvailable(jdbc, report, other.getAccountId())).hasMessage("queue-related");
         var admin = account(jdbc, "admin-queue", "ADMINISTRATOR", true);
         queue.release(session.id(), new AccountUserDetails(admin, "admin", "", Role.ADMINISTRATOR, true, true));
@@ -269,6 +277,8 @@ class ScreeningMigrationTest {
         assertThat(next.reportId()).isEqualTo(report);
         assertThatThrownBy(() -> queue.renew(session.id(), owner)).hasMessage("queue-expired");
         jdbc.update("update app.review_session set expires_at=now()-interval '1 second' where id=?", next.id());
+        assertThat(updates.history(0, ReviewPeriod.ALL, null, true).total()).isZero();
+        assertThat(queue.activity(ReviewPeriod.ALL, other.getAccountId()).getFirst().expired()).isOne();
         assertThatThrownBy(() -> review.decide(report, reject, other)).hasMessage("queue-expired");
         assertThat(queue.sessions(List.of(report), alice)).isEmpty();
         var reclaimed = tx.execute(status -> queue.start(report, false, owner));
@@ -277,15 +287,57 @@ class ScreeningMigrationTest {
         tx.executeWithoutResult(status -> review.decide(report, reject, other));
         assertThat(queue.sessions(List.of(report), alice)).isEmpty();
         assertThatThrownBy(() -> queue.start(report, false, alice)).hasMessage("queue-unavailable");
-        assertThat(updates.history(0).items()).filteredOn(item -> item.reportId().equals(report))
+        assertThat(updates.history(0, ReviewPeriod.ALL, null, false).items()).filteredOn(item -> item.reportId().equals(report))
                 .extracting(ReadAdministrationReports.Treatment::outcome)
                 .containsExactly("rejected", "released", "expired", "forced");
-        var stats = queue.activity();
+        var stats = queue.activity(ReviewPeriod.ALL, null);
         assertThat(stats.stream().mapToLong(ReviewQueue.Activity::forced).sum()).isOne();
         assertThat(stats.stream().mapToLong(ReviewQueue.Activity::expired).sum()).isOne();
         assertThat(stats.stream().mapToLong(ReviewQueue.Activity::released).sum()).isOne();
         assertThat(stats.stream().mapToLong(ReviewQueue.Activity::rejected).sum()).isPositive();
         assertThat(stats.stream().mapToLong(ReviewQueue.Activity::active).sum()).isZero();
+        assertThat(stats).allMatch(row -> row.latestActive() == null);
+        assertThat(updates.myHistory(0, ReviewPeriod.ALL, owner, false).items())
+                .filteredOn(item -> item.reportId().equals(report))
+                .allMatch(item -> item.releasedBy() == null)
+                .extracting(ReadAdministrationReports.Treatment::outcome).containsExactly("released", "forced");
+        assertThat(updates.history(0, ReviewPeriod.ALL, owner, false).items())
+                .filteredOn(item -> item.outcome().equals("forced"))
+                .extracting(ReadAdministrationReports.Treatment::releasedBy).containsExactly("admin-queue");
+        verifyActivityPeriods(jdbc, queue, updates, report);
+    }
+
+    private static void verifyActivityPeriods(JdbcTemplate jdbc, ReviewQueue queue, ReadAdministrationReports reports, UUID report) {
+        var actor = account(jdbc, "eve", "AGENT", true);
+        assertThat(queue.activity(ReviewPeriod.TODAY, null)).filteredOn(row -> row.agentId().equals(actor))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.active() + row.validated() + row.rejected()).isZero();
+                    assertThat(row.averageSeconds()).isNull();
+                });
+        jdbc.update("""
+                insert into app.review_session(report_id, actor_id, started_at, ended_at, outcome)
+                select ?, ?, midnight - age, midnight - age + duration, result
+                from (select date_trunc('day', now(), 'Africa/Kinshasa') as midnight) d
+                cross join (values (interval '30 seconds', interval '30 seconds', 'validated'),
+                                   (interval '2 minutes', interval '45 seconds', 'rejected'),
+                                   (interval '5 minutes', interval '5 minutes', 'analysis')) t(age, duration, result)
+                """, report, actor);
+        assertThat(queue.activity(ReviewPeriod.TODAY, actor)).singleElement().satisfies(row -> {
+            assertThat(row.agent()).isEqualTo("eve");
+            assertThat(row.validated()).isOne();
+            assertThat(row.rejected()).isZero();
+            assertThat(row.analysis()).isOne();
+            assertThat(row.averageSeconds()).isEqualTo(30);
+        });
+        assertThat(reports.myHistory(0, ReviewPeriod.TODAY, actor, false).total()).isEqualTo(2);
+        assertThat(reports.myHistory(0, ReviewPeriod.ALL, actor, false).total()).isEqualTo(3);
+        for (var period : ReviewPeriod.values()) {
+            var personal = queue.activity(period, actor).getFirst();
+            assertThat(queue.activity(period, null)).contains(personal);
+            assertThat(reports.myHistory(0, period, actor, false).items())
+                    .hasSize((int) (personal.validated() + personal.rejected() + personal.analysis()))
+                    .allMatch(item -> item.agent().equals("eve"));
+        }
     }
 
     private static void verifyImportDuplicates(JdbcTemplate jdbc, AssessmentStore store, AutomaticDuplicates duplicates) {

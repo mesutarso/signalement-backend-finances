@@ -26,8 +26,21 @@ public class ReviewQueueController {
 
     @GetMapping("/history")
     @PreAuthorize("hasAuthority('report.monitor')")
-    public ReadAdministrationReports.Page<ReadAdministrationReports.Treatment> history(@RequestParam(defaultValue = "0") int page) {
-        return reports.history(page);
+    public ReadAdministrationReports.Page<ReadAdministrationReports.Treatment> history(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "ALL") ReviewPeriod period,
+            @RequestParam(required = false) UUID agentId,
+            @RequestParam(defaultValue = "false") boolean activeOnly) {
+        return reports.history(page, period, agentId, activeOnly);
+    }
+
+    @GetMapping("/me/history")
+    public ReadAdministrationReports.Page<ReadAdministrationReports.Treatment> myHistory(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "ALL") ReviewPeriod period,
+            @RequestParam(defaultValue = "false") boolean activeOnly,
+            @AuthenticationPrincipal AccountUserDetails user) {
+        return reports.myHistory(page, period, user.getAccountId(), activeOnly);
     }
 
     @GetMapping
@@ -56,5 +69,13 @@ public class ReviewQueueController {
 
     @GetMapping("/activity")
     @PreAuthorize("hasAuthority('report.monitor')")
-    public List<ReviewQueue.Activity> activity() { return queue.activity(); }
+    public List<ReviewQueue.Activity> activity(@RequestParam(defaultValue = "ALL") ReviewPeriod period) {
+        return queue.activity(period, null);
+    }
+
+    @GetMapping("/me/activity")
+    public List<ReviewQueue.Activity> myActivity(@RequestParam(defaultValue = "ALL") ReviewPeriod period,
+                                               @AuthenticationPrincipal AccountUserDetails user) {
+        return queue.activity(period, user.getAccountId());
+    }
 }

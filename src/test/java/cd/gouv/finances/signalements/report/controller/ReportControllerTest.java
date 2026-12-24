@@ -16,10 +16,14 @@ import cd.gouv.finances.signalements.report.command.RequestPhotoCommand;
 import cd.gouv.finances.signalements.report.command.RequestPhotoReadingCommand;
 import cd.gouv.finances.signalements.report.command.RequestImportCommand;
 import cd.gouv.finances.signalements.report.query.ReadAssigneesQuery;
+import cd.gouv.finances.signalements.report.query.ReadAdministrationReports;
 import cd.gouv.finances.signalements.report.query.ReadImportsQuery;
 import cd.gouv.finances.signalements.report.query.ReadReportPhotoQuery;
 import cd.gouv.finances.signalements.report.query.ReadReportQuery;
 import cd.gouv.finances.signalements.report.query.ReadReportsQuery;
+import cd.gouv.finances.signalements.report.validation.ReviewPeriod;
+import cd.gouv.finances.signalements.report.validation.ReviewQueue;
+import cd.gouv.finances.signalements.report.validation.ReviewQueueController;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -32,7 +36,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@WebMvcTest({ReportController.class, ReportImportController.class})
+@WebMvcTest({ReportController.class, ReportImportController.class, ReviewQueueController.class})
 @Import(SecurityConfig.class)
 @EnableConfigurationProperties(PlatformProperties.class)
 @TestPropertySource(properties = {
@@ -52,6 +56,12 @@ class ReportControllerTest {
 
     @MockitoBean
     private UserDetailsService userDetailsService;
+
+    @MockitoBean
+    private ReviewQueue queue;
+
+    @MockitoBean
+    private ReadAdministrationReports administration;
 
     @MockitoBean
     private cd.gouv.finances.signalements.report.command.SendPhotoRequestCommand sendPhotoRequest;
@@ -95,6 +105,45 @@ class ReportControllerTest {
     @Test
     void refusesAnAnonymousReportList() throws Exception {
         mockMvc.perform(get("/api/reports")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void personalActivityAlwaysUsesTheAuthenticatedAccount() throws Exception {
+        var id = java.util.UUID.randomUUID();
+        var other = java.util.UUID.randomUUID().toString();
+        var principal = new cd.gouv.finances.signalements.access.security.AccountUserDetails(
+                id, "alice", "hash", Role.AGENT, true, true);
+        org.mockito.Mockito.when(userDetailsService.loadUserByUsername("alice")).thenReturn(principal);
+        var alice = org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(principal);
+        mockMvc.perform(get("/api/review-queue/me/activity").with(alice).param("period", "TODAY").param("agentId", other))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/review-queue/me/history").with(alice).param("agentId", other).param("page", "2"))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(queue).activity(ReviewPeriod.TODAY, id);
+        org.mockito.Mockito.verify(administration).myHistory(2, ReviewPeriod.ALL, id, false);
+        mockMvc.perform(get("/api/review-queue/activity").with(alice)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/review-queue/history").with(alice).param("agentId", other)).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoMoreInteractions(queue, administration);
+    }
+
+    @Test
+    @WithRole(Role.ADMINISTRATOR)
+    void administratorCanFollowAllReviewsAndAnAgentsActiveDossiers() throws Exception {
+        var id = java.util.UUID.randomUUID();
+        mockMvc.perform(get("/api/review-queue/activity")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/review-queue/history").param("period", "WEEK").param("agentId", id.toString())
+                .param("activeOnly", "true")).andExpect(status().isOk());
+        org.mockito.Mockito.verify(queue).activity(ReviewPeriod.ALL, null);
+        org.mockito.Mockito.verify(administration).history(0, ReviewPeriod.WEEK, id, true);
+    }
+
+    @Test
+    @WithRole(Role.AUDITOR)
+    void auditorsCannotReadReviewSessions() throws Exception {
+        mockMvc.perform(get("/api/review-queue/me/activity")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/review-queue/me/history")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/review-queue/activity")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/review-queue/history")).andExpect(status().isForbidden());
     }
 
     @Test

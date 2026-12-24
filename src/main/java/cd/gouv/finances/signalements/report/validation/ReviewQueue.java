@@ -4,11 +4,13 @@ import cd.gouv.finances.signalements.access.Role;
 import cd.gouv.finances.signalements.access.security.AccountUserDetails;
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.prime.BeneficiaryRegistry;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,8 +21,9 @@ public class ReviewQueue {
     private final BeneficiaryRegistry beneficiaries;
 
     public record Session(UUID reportId, UUID id, String agent, boolean mine, int elapsed, int remaining) {}
-    public record Activity(String agent, long active, long validated, long rejected, long released,
-                           long expired, long forced, Integer averageSeconds) {}
+    public record CurrentReview(UUID reportId, String reference, Instant startedAt) {}
+    public record Activity(UUID agentId, String agent, long active, long validated, long rejected, long released,
+                           long expired, long forced, long analysis, Integer averageSeconds, CurrentReview latestActive) {}
 
     public List<Session> sessions(List<UUID> ids, UUID actor) {
         if (ids.isEmpty()) return List.of();
@@ -121,19 +124,39 @@ public class ReviewQueue {
         requireOtherAvailable(jdbc, relatedId, actor);
     }
 
-    public List<Activity> activity() {
-        return jdbc.query("""
-                select u.username,
-                    count(*) filter (where ended_at is null and expires_at > statement_timestamp()),
-                    count(*) filter (where outcome = 'validated'), count(*) filter (where outcome = 'rejected'),
-                    count(*) filter (where outcome = 'released'),
-                    count(*) filter (where outcome = 'expired' or (ended_at is null and expires_at <= statement_timestamp())),
-                    count(*) filter (where outcome = 'forced'),
-                    round(avg(extract(epoch from ended_at - started_at))
-                        filter (where outcome in ('validated', 'rejected')))::integer
-                from app.review_session s join app.user_account u on u.id = s.actor_id
-                group by u.id, u.username order by 2 desc, u.username
-                """, (row, i) -> new Activity(row.getString(1), row.getLong(2), row.getLong(3), row.getLong(4),
-                row.getLong(5), row.getLong(6), row.getLong(7), row.getObject(8, Integer.class)));
+    @PreAuthorize("hasAuthority('report.monitor') or (hasAuthority('report.review') and #actor != null and #actor == principal.accountId)")
+    public List<Activity> activity(ReviewPeriod period, UUID actor) {
+        var accounts = actor == null
+                ? "(u.role = 'AGENT' and u.enabled and u.deleted_at is null) or s.id is not null"
+                : "u.id = ?";
+        return jdbc.query(period.sessions() + """
+                , totals as (
+                    select u.id, u.username,
+                        count(*) filter (where result = 'active') as active,
+                        count(*) filter (where result = 'validated') as validated,
+                        count(*) filter (where result = 'rejected') as rejected,
+                        count(*) filter (where result = 'released') as released,
+                        count(*) filter (where result = 'expired') as expired,
+                        count(*) filter (where result = 'forced') as forced,
+                        count(*) filter (where result = 'analysis') as analysis,
+                        round(avg(extract(epoch from ended_at - started_at))
+                            filter (where result in ('validated', 'rejected')))::integer as average_seconds,
+                        (array_agg(s.report_id order by s.started_at desc, s.id)
+                            filter (where result = 'active'))[1] as current_id,
+                        max(s.started_at) filter (where result = 'active') as current_start
+                    from app.user_account u left join reviews s on s.actor_id = u.id
+                    where %s
+                    group by u.id, u.username
+                )
+                select t.*, r.reference_code from totals t left join app.report r on r.id = t.current_id
+                order by t.active desc, t.username
+                """.formatted(accounts), (row, i) -> {
+            var current = row.getObject("current_id", UUID.class);
+            return new Activity(row.getObject("id", UUID.class), row.getString("username"),
+                    row.getLong("active"), row.getLong("validated"), row.getLong("rejected"), row.getLong("released"),
+                    row.getLong("expired"), row.getLong("forced"), row.getLong("analysis"), row.getObject("average_seconds", Integer.class),
+                    current == null ? null : new CurrentReview(current, row.getString("reference_code"),
+                            row.getTimestamp("current_start").toInstant()));
+        }, actor == null ? new Object[0] : new Object[]{actor});
     }
 }

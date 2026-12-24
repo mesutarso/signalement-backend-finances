@@ -2,6 +2,7 @@ package cd.gouv.finances.signalements.report.query;
 
 import cd.gouv.finances.signalements.report.ReportRejected;
 import cd.gouv.finances.signalements.report.payment.RewardPaymentAmounts;
+import cd.gouv.finances.signalements.report.validation.ReviewPeriod;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -138,23 +139,34 @@ public class ReadAdministrationReports {
     }
 
     @PreAuthorize("hasAuthority('report.monitor')")
-    public Page<Treatment> history(int requested) {
-        return page("""
-                with sessions as (
-                    select s.id, s.report_id, r.reference_code, u.username, s.started_at,
-                        coalesce(s.ended_at, case when s.expires_at <= statement_timestamp() then s.expires_at end) as finished,
-                        coalesce(s.outcome, case when s.expires_at <= statement_timestamp() then 'expired' else 'active' end) as result,
-                        a.username as released_by
-                    from app.review_session s join app.report r on r.id = s.report_id
+    public Page<Treatment> history(int requested, ReviewPeriod period, UUID actor, boolean activeOnly) {
+        return treatments(requested, period, actor, activeOnly, true);
+    }
+
+    @PreAuthorize("hasAuthority('report.review') and #actor != null and #actor == principal.accountId")
+    public Page<Treatment> myHistory(int requested, ReviewPeriod period, UUID actor, boolean activeOnly) {
+        return treatments(requested, period, actor, activeOnly, false);
+    }
+
+    private Page<Treatment> treatments(int requested, ReviewPeriod period, UUID actor, boolean activeOnly, boolean monitor) {
+        var agent = actor == null ? "" : "and s.actor_id = ?";
+        var active = activeOnly ? "and s.ended_at is null and s.expires_at > statement_timestamp()" : "";
+        return page(period.sessions() + """
+                , sessions as (
+                    select s.id, s.report_id, r.reference_code, u.username, s.started_at, s.finished, s.result,
+                        %s as released_by
+                    from reviews s join app.report r on r.id = s.report_id
                     join app.user_account u on u.id = s.actor_id
                     left join app.user_account a on a.id = s.released_by
+                    where true %s %s
                 )
-                """, "sessions", "finished is null desc, started_at desc, id", requested, (row, i) -> {
+                """.formatted(monitor ? "a.username" : "null", agent, active),
+                "sessions", "finished is null desc, started_at desc, id", requested, (row, i) -> {
             var finished = row.getTimestamp("finished");
             return new Treatment(row.getObject("id", UUID.class), row.getObject("report_id", UUID.class),
                     row.getString("reference_code"), row.getString("username"), row.getTimestamp("started_at").toInstant(),
                     finished == null ? null : finished.toInstant(), row.getString("result"), row.getString("released_by"));
-        });
+        }, actor == null ? new Object[0] : new Object[]{actor});
     }
 
     @PreAuthorize("hasAnyAuthority('report.read', 'reward.read', 'payment.read')")
@@ -163,9 +175,10 @@ public class ReadAdministrationReports {
                 select (select count(*) from app.assessment_event) as decisions,
                        (select count(*) from app.review_session) as sessions,
                        (select count(*) from app.review_session
-                         where ended_at is null and expires_at > statement_timestamp()) as active
+                         where ended_at is null and expires_at > statement_timestamp()) as active,
+                       (statement_timestamp() at time zone 'Africa/Kinshasa')::date as review_day
                 """, (row, index) -> new UpdateRevision(row.getLong("decisions") + ":" + row.getLong("sessions")
-                        + ":" + row.getLong("active")));
+                        + ":" + row.getLong("active") + ":" + row.getString("review_day")));
     }
 
     @PreAuthorize("hasRole('ADMINISTRATOR')")
